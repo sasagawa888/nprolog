@@ -480,7 +480,7 @@ int fd_analyze1(int form, int flag)
 	    return (left + right);
     } else if (fd_minus(form)) {
 	left = fd_analyze1(cadr(form), flag);
-	right = fd_analyze1(caddr(form), flag);
+	right = fd_analyze1(caddr(form), 1 - flag);	/* min-max, max-min */
 	if (out_of_min(left, right))
 	    return (-999999999);
 	else if (out_of_max(left, right))
@@ -501,8 +501,15 @@ int fd_analyze1(int form, int flag)
 	right = fd_analyze1(caddr(form), flag);
 	return (left / right);
     } else if (fd_mod(form)) {
+	int sw = fd_analyze_sw;
+	fd_analyze_sw = 0;
 	left = fd_analyze1(cadr(form), flag);
 	right = fd_analyze1(caddr(form), flag);
+	if (fd_analyze_sw && left >= 0 && right > 0) {
+	    /* mod is not monotonic: X mod N is in 0..N-1 */
+	    return (flag == 0 ? 0 : right - 1);
+	}
+	fd_analyze_sw = fd_analyze_sw || sw;
 	return (left % right);
     } else if (fd_expt(form)) {
 	left = fd_analyze1(cadr(form), flag);
@@ -1220,6 +1227,29 @@ void fd_propagate()
 }
 
 
+static void fd_reset(void)
+{
+    int i;
+
+    fd_sets = NIL;
+    fd_var_max = 0;
+    fd_var_idx = 0;
+    fd_sel_idx = 0;
+    fd_var_free = 0;
+    fd_deque_idx = 0;
+    fd_enque_idx = 0;
+    for (i = 0; i < 256; i++) {
+	fd_domain[i] = -1;
+	fd_unique[i] = 0;
+	fd_rem_idx[i] = 0;
+    }
+    while (!nullp(fd_vars)) {
+	SET_ARITY(car(fd_vars), 0);
+	SET_VAR(car(fd_vars), 0);
+	fd_vars = cdr(fd_vars);
+    }
+}
+
 int b_n_label(int arglist, int rest, int th)
 {
     int n, ind, arg1, arg2, save1, save2, save3, res, sets;
@@ -1253,7 +1283,7 @@ int b_n_label(int arglist, int rest, int th)
 	res = fd_solve();
 
 	if (res == NO || res == COMPLETE)
-	    return (NO);
+	    { fd_reset(); return (NO); }
 
       loop:
 	unify(arg1, domain_to_value(revderef(arg1, th), th), th);
@@ -1265,18 +1295,18 @@ int b_n_label(int arglist, int rest, int th)
 	ac[th] = save3;
 	res = next_domain();
 	if (res == NO)
-	    return (NO);
+	    { fd_reset(); return (NO); }
 	if (res == COMPLETE)
-	    return (YES);
+	    { fd_reset(); return (NO); }
 
 	res = fd_solve();
 
 	if (res == COMPLETE)
-	    return (YES);
+	    { fd_reset(); return (NO); }
 	else if (res == YES)
 	    goto loop;
 	else if (res == NO)
-	    return (NO);
+	    { fd_reset(); return (NO); }
     } else if (n == 2) {
 	arg1 = car(arglist);
 	arg2 = cadr(arglist);
