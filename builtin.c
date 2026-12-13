@@ -5032,9 +5032,17 @@ int b_rename(int arglist, int rest, int th)
     return (NO);
 }
 
+/* has the file name (after the last '/') an extension? */
+static int has_extension(const char *name)
+{
+    const char *base = strrchr(name, '/');
+
+    base = (base == NULL) ? name : base + 1;
+    return (strchr(base, '.') != NULL);
+}
+
 char *prolog_file_name(char *name)
 {
-    int n, i;
     static char str[STRSIZE];
 
     const char *env_home = getenv("NPROLOG_HOME");
@@ -5042,15 +5050,10 @@ char *prolog_file_name(char *name)
 
     /* 0 relative path */
     strcpy(str, name);
-    n = strlen(str);
     if ((str[0] == '.' && str[1] == '/') ||
 	(str[0] == '.' && str[1] == '.' && str[2] == '/')) {
-	for (i = 2; i < n; i++) {
-	    if (str[i] == '.')
-		goto exit0;
-	}
-	strcat(str, ".pl");
-      exit0:
+	if (!has_extension(name))
+	    strcat(str, ".pl");
 	return (str);
     }
 
@@ -5059,13 +5062,8 @@ char *prolog_file_name(char *name)
 	strcpy(str, env_home);
 	strcat(str, "/");
 	strcat(str, name);
-	n = strlen(str);
-	for (i = 0; i < n; i++) {
-	    if (str[i] == '.')
-		goto exit1;
-	}
-	strcat(str, ".pl");
-      exit1:
+	if (!has_extension(name))
+	    strcat(str, ".pl");
 	return (str);
     }
 
@@ -5074,26 +5072,15 @@ char *prolog_file_name(char *name)
 	strcpy(str, home);
 	strcat(str, "/nprolog/");
 	strcat(str, name);
-	n = strlen(str);
-	for (i = 0; i < n; i++) {
-	    if (str[i] == '.')
-		goto exit2;
-	}
-	strcat(str, ".pl");
-      exit2:
+	if (!has_extension(name))
+	    strcat(str, ".pl");
 	return (str);
     }
 
     /* absuolute path */
     strcpy(str, name);
-    n = strlen(str);
-
-    for (i = 0; i < n; i++) {
-	if (str[i] == '.')
-	    goto exit3;
-    }
-    strcat(str, ".pl");
-  exit3:
+    if (!has_extension(name))
+	strcat(str, ".pl");
     return (str);
 
 }
