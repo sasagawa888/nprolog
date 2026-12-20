@@ -1,6 +1,18 @@
 # N-Prolog　A small Prolog implementation
 N-Prolog(NPL) is an interpreter and compiler to be superset of ARITY/PROLOG(MS-DOS)
 
+## Discontinuation of N-Prolog Development
+
+As of December 20, 2026, I have decided to discontinue the development of N-Prolog.
+
+SCBM-Prolog, based on a new compilation method that I have developed, has now reached a stage where practical use appears feasible. I have therefore decided to concentrate my efforts on the further development and refinement of SCBM-Prolog.
+
+The N-Prolog repository will remain available for existing users and for historical and educational purposes.
+
+I would like to express my sincere gratitude to everyone who has used N-Prolog, reported bugs, and contributed to its development over the years.
+
+Thank you for your support.
+
 **N-Prolog is NOT ISO-Prolog.** Compatible with ARITY/PROLOG(MS-DOS) see document/NAMUAL.md　N-Prolog is not strictly ISO compliant, but it covers almost all ISO-Prolog core features required for educational use.
 
 license is modified BSD.
