@@ -80,6 +80,14 @@ int makebigx(char *bignum)
 
 	bignum[j] = NUL;
     }
+    // remove leading zeros e.g. 00000000000000000001
+    for (j = 0; bignum[j] == '0' && bignum[j + 1] != NUL; j++);
+    if (j > 0)
+	memmove(bignum, bignum + j, strlen(bignum + j) + 1);
+    // 18 digits or less is not bignum
+    if (strlen(bignum) <= 18)
+	return (makelong(atoll(bignum) * sign));
+
     // length to check long data type
     len = 0;
     // generate bignum data cell
@@ -124,182 +132,57 @@ int makebigx(char *bignum)
     }
 }
 
-int makehexbigx(char *bignum)
+// string of radix 2,8,16 -> integer
+static int make_radix_bigx(char *bignum, int radix)
 {
-    int num, i, j;
+    int num, i, digit;
 
-    j = laststr(bignum);
-    i = 0;
     num = makeint(0);
-    while (i < j) {
-	switch (bignum[i]) {
-	case '0':
-	    num = plus(num, makeint(0), 0);
-	    break;
-	case '1':
-	    num = plus(num, makeint(1), 0);
-	    break;
-	case '2':
-	    num = plus(num, makeint(2), 0);
-	    break;
-	case '3':
-	    num = plus(num, makeint(3), 0);
-	    break;
-	case '4':
-	    num = plus(num, makeint(4), 0);
-	    break;
-	case '5':
-	    num = plus(num, makeint(5), 0);
-	    break;
-	case '6':
-	    num = plus(num, makeint(6), 0);
-	    break;
-	case '7':
-	    num = plus(num, makeint(7), 0);
-	    break;
-	case '8':
-	    num = plus(num, makeint(8), 0);
-	    break;
-	case '9':
-	    num = plus(num, makeint(9), 0);
-	    break;
-	case 'a':
-	    num = plus(num, makeint(10), 0);
-	    break;
-	case 'b':
-	    num = plus(num, makeint(11), 0);
-	    break;
-	case 'c':
-	    num = plus(num, makeint(12), 0);
-	    break;
-	case 'd':
-	    num = plus(num, makeint(13), 0);
-	    break;
-	case 'e':
-	    num = plus(num, makeint(14), 0);
-	    break;
-	case 'f':
-	    num = plus(num, makeint(15), 0);
-	    break;
-	case 'A':
-	    num = plus(num, makeint(11), 0);
-	    break;
-	case 'B':
-	    num = plus(num, makeint(12), 0);
-	    break;
-	case 'C':
-	    num = plus(num, makeint(13), 0);
-	    break;
-	case 'D':
-	    num = plus(num, makeint(14), 0);
-	    break;
-	case 'E':
-	    num = plus(num, makeint(15), 0);
-	    break;
-	case 'F':
-	    num = plus(num, makeint(16), 0);
-	    break;
-	}
-	i++;
-	num = mult(num, makeint(16), 0);
+    for (i = 0; bignum[i] != NUL; i++) {
+	if (isdigit((unsigned char) bignum[i]))
+	    digit = bignum[i] - '0';
+	else
+	    digit = tolower((unsigned char) bignum[i]) - 'a' + 10;
+	num = plus(mult(num, makeint(radix), 0), makeint(digit), 0);
     }
     return (num);
+}
+
+int makehexbigx(char *bignum)
+{
+    return (make_radix_bigx(bignum, 16));
 }
 
 
 int makeoctbigx(char *bignum)
 {
-    int num, i, j;
-
-    j = laststr(bignum);
-    i = 0;
-    num = makeint(0);
-    while (i < j) {
-	switch (bignum[i]) {
-	case '0':
-	    num = plus(num, makeint(0), 0);
-	    break;
-	case '1':
-	    num = plus(num, makeint(1), 0);
-	    break;
-	case '2':
-	    num = plus(num, makeint(2), 0);
-	    break;
-	case '3':
-	    num = plus(num, makeint(3), 0);
-	    break;
-	case '4':
-	    num = plus(num, makeint(4), 0);
-	    break;
-	case '5':
-	    num = plus(num, makeint(5), 0);
-	    break;
-	case '6':
-	    num = plus(num, makeint(6), 0);
-	    break;
-	case '7':
-	    num = plus(num, makeint(7), 0);
-	    break;
-	}
-	i++;
-	num = mult(num, makeint(8), 0);
-    }
-    return (num);
+    return (make_radix_bigx(bignum, 8));
 }
 
 int makebinbigx(char *bignum)
 {
-    int num, i, j;
-
-    j = laststr(bignum);
-    i = 0;
-    num = makeint(0);
-    while (i < j) {
-	switch (bignum[i]) {
-	case '0':
-	    num = plus(num, makeint(0), 0);
-	    break;
-	case '1':
-	    num = plus(num, makeint(1), 0);
-	    break;
-	}
-	i++;
-	num = mult(num, makeint(2), 0);
-    }
-    return (num);
+    return (make_radix_bigx(bignum, 2));
 }
 
 
 void print_bigx(int x)
 {
-    int y, len;
-    char str1[256];
+    int len, y;
+    char str[16];
 
+    y = get_pointer(x);		//get MSB
+    len = get_length(x);
     if (get_sign(x) == -1)
-	fputc('-', GET_PORT(output_stream));
+	printc('-');
 
-    y = get_pointer(x);		//get pointer of bigcell
-    len = get_length(x);	//get length of bignum;
-    if (!dialog_flag)
-	fprintf(GET_PORT(output_stream), "%d", bigcell[y]);
-    else {
-	sprintf(str1, "%d", bigcell[y]);
-	strcat(output_buffer, str1);
-    }
-    y--;
-    len--;
-
-    do {
-	if (!dialog_flag)
-	    fprintf(GET_PORT(output_stream), "%09d", bigcell[y]);
-	else {
-	    sprintf(str1, "%09d", bigcell[y]);
-	    strcat(output_buffer, str1);
-	}
+    sprintf(str, "%d", bigcell[y]);
+    printstr(str);
+    while (len > 1) {
 	y--;
 	len--;
+	sprintf(str, "%09d", bigcell[y]);
+	printstr(str);
     }
-    while (len > 0);
 }
 
 
@@ -323,7 +206,8 @@ void set_sign(int x, int y)
 // get sign
 int get_sign(int x)
 {
-    return (GET_OPT(x));
+    // option is unsigned char. cast to get -1
+    return ((signed char) GET_OPT(x));
 }
 
 int bigx_positivep(int x)
@@ -404,7 +288,7 @@ int bigx_abs_smallerp(int x, int y)
 int bigx_smallerp(int x, int y)
 {
 
-    if (bigx_positivep(x) && bigx_negativep(x))
+    if (bigx_positivep(x) && bigx_negativep(y))
 	return (0);
     else if (bigx_negativep(x) && bigx_positivep(y))
 	return (1);
@@ -508,9 +392,11 @@ int bigx_to_parmanent(int x)
 {
     int len, pointer;
 
+    if (!bignump(x))
+	return (x);
+
     pointer = get_pointer(x);
     len = get_length(x);
-    pointer = get_pointer(x);
 
     big_pt1 = big_pt1 + len;
     CHECKBIG1 int i;
@@ -842,90 +728,95 @@ int bigx_div(int arg1, int arg2)
 
 
 
+/*
+* quotient of absolute value. arg1 and arg2 are positive bignum.
+* Knuth The art of computer programming D-algorithm
+*/
 int bigx_div1(int arg1, int arg2)
 {
-    int shift, save0, save1, d,
-	res, len, q, dividend, subtract, pointerx, pointery, msb1, msb2;
-    long long int lmsb1;
+    int res, len1, len2, len, i, j, x, y;
+    int *u, *v;
+    long long int d, carry, borrow, t, qhat, rhat;
 
+    len1 = get_length(arg1);
+    len2 = get_length(arg2);
+    x = get_pointer(arg1) - len1 + 1;	//LSB
+    y = get_pointer(arg2) - len2 + 1;	//LSB
 
-    // arg1 < arg2 -> 0
-    if (smallerp(arg1, arg2))
-	return (makeint(0));
+    // working area
+    if (BIGNUM_WORK + len1 + len2 + 1 >= BIGNUM_PARMA)
+	exception(RESOURCE_ERR, makestr("bigcell work"), makeint(len1), 0);
+    u = &bigcell[BIGNUM_WORK];
+    v = &bigcell[BIGNUM_WORK + len1 + 1];
 
-    simp_flag = 0;
-    pointery = get_pointer(arg2);	//MSB pointer
-
-    // Knuth The art of computer programing D-algorithm
-    if (bigcell[pointery] < BIGNUM_BASE / 2) {
-	d = BIGNUM_BASE / (1 + bigcell[pointery]);
-	arg1 = bigx_mult1(arg1, bigx_int_to_big(makeint(d)));
-	arg2 = bigx_mult1(arg2, bigx_int_to_big(makeint(d)));
+    // normalize. MSB of v must be BIGNUM_BASE/2 or more
+    d = BIGNUM_BASE / (1 + (long long int) bigcell[y + len2 - 1]);
+    carry = 0;
+    for (i = 0; i < len1; i++) {
+	t = bigcell[x + i] * d + carry;
+	u[i] = (int) (t % BIGNUM_BASE);
+	carry = t / BIGNUM_BASE;
+    }
+    u[len1] = (int) carry;
+    carry = 0;
+    for (i = 0; i < len2; i++) {
+	t = bigcell[y + i] * d + carry;
+	v[i] = (int) (t % BIGNUM_BASE);
+	carry = t / BIGNUM_BASE;
     }
 
     res = gen_big();
     SET_TAG(res, BIGX);
     set_sign(res, 1);
-    len = 0;
-    big_pt0 = big_pt0 + get_length(arg1);	// prepare area of answer. 
-    set_pointer(res, big_pt0);
-    pointery = get_pointer(arg2);	//MSB pointer
-    msb2 = bigcell[pointery];	// value of MSB
-    dividend = arg1;
-    save1 = BIGNUM_WORK;
+    len = len1 - len2 + 1;
+    if (big_pt0 + len >= BIGNUM_WORK)
+	exception(RESOURCE_ERR, makestr("bigcell pt0"), makeint(len), 0);
 
-    do {
-	save0 = big_pt0;
-	big_pt0 = save1;
-	shift = get_length(dividend) - get_length(arg2);
-	pointerx = get_pointer(dividend);	// MSB
-	msb1 = bigcell[pointerx];
-	if (msb1 > msb2) {
-	    q = msb1 / msb2;
-
-	} else {
-	    lmsb1 =
-		(long long int) bigcell[pointerx] * BIGNUM_BASE +
-		(long long int) bigcell[pointerx - 1];
-	    q = (int) (lmsb1 / (long long int) msb2);
-	    shift--;
-	    // exception if q >= 10^10 , q = q/BIGNUMBASE. q must be smaller than BIGNUM_BASE
-	    if (q >= BIGNUM_BASE) {
-		q = q / BIGNUM_BASE;
-		shift++;
+    for (j = len1 - len2; j >= 0; j--) {
+	t = (long long int) u[j + len2] * BIGNUM_BASE + u[j + len2 - 1];
+	qhat = t / v[len2 - 1];
+	rhat = t % v[len2 - 1];
+	while (qhat >= BIGNUM_BASE || (len2 > 1 &&
+				       qhat * v[len2 - 2] >
+				       rhat * BIGNUM_BASE + u[j + len2 -
+							      2])) {
+	    qhat--;
+	    rhat = rhat + v[len2 - 1];
+	    if (rhat >= BIGNUM_BASE)
+		break;
+	}
+	// u = u - qhat * v
+	borrow = 0;
+	carry = 0;
+	for (i = 0; i < len2; i++) {
+	    t = qhat * v[i] + carry;
+	    carry = t / BIGNUM_BASE;
+	    t = u[i + j] - t % BIGNUM_BASE - borrow;
+	    borrow = 0;
+	    if (t < 0) {
+		t = t + BIGNUM_BASE;
+		borrow = 1;
 	    }
+	    u[i + j] = (int) t;
 	}
-
-
-	subtract =
-	    bigx_shift(bigx_mult1(arg2, bigx_int_to_big(makeint(q))),
-		       shift);
-	dividend = bigx_minus(dividend, subtract);
-
-	// e.g. (div 100000000000000000000000000 25000000000000000000000002) = 3 (not 4)
-	while (negativep(dividend)) {
-	    dividend = plus(dividend, bigx_shift(arg2, shift), 0);
-	    q--;
+	t = u[j + len2] - carry - borrow;
+	if (t < 0) {		// qhat was 1 too large. add back
+	    qhat--;
+	    carry = 0;
+	    for (i = 0; i < len2; i++) {
+		long long int s = (long long int) u[i + j] + v[i] + carry;
+		u[i + j] = (int) (s % BIGNUM_BASE);
+		carry = s / BIGNUM_BASE;
+	    }
+	    t = t + carry;
 	}
-
-	save1 = big_pt0;
-	big_pt0 = save0;
-	CHECKBIG0 bigcell[big_pt0 - len] = q;
-	len++;
-
-    }
-    while (!bigx_zerop(dividend) && !smallerp(dividend, arg2));
-
-    // when divident is smaller than divisior and shift > 0 insert zero
-    //e.q.  div(3000000000000000000,30000000000)
-    while (shift > 0) {
-	CHECKBIG0 bigcell[big_pt0 - len] = 0;
-	shift--;
-	len++;
+	u[j + len2] = (int) t;
+	bigcell[big_pt0 + j] = (int) qhat;
     }
 
-    simp_flag = 1;
-    big_pt0++;
+    while (len > 1 && bigcell[big_pt0 + len - 1] == 0)
+	len--;
+    big_pt0 = big_pt0 + len;
     set_pointer(res, big_pt0 - 1);
     set_length(res, len);
     return (res);
@@ -934,67 +825,7 @@ int bigx_div1(int arg1, int arg2)
 
 int bigx_remainder(int arg1, int arg2)
 {
-    int shift,
-	res, len, q, dividend, subtract,
-	pointerx, pointery, save0, pointer, msb1, msb2;
-    long long int lmsb1;
-
-
-    // arg1 > arg2 -> 0
-    if (smallerp(arg1, arg2))
-	return (makeint(0));
-
-    res = gen_big();
-    SET_TAG(res, BIGX);
-    set_sign(res, 1);
-    big_pt0 = big_pt0 + get_length(arg1);	// prepare area of answer. 
-    set_pointer(res, big_pt0);
-    pointery = get_pointer(arg2);	//MSB pointer
-    msb2 = bigcell[pointery];	// value of MSB
-    dividend = arg1;
-    save0 = big_pt0;
-    big_pt0 = BIGNUM_WORK;	// change to working area
-
-    do {
-	shift = get_length(dividend) - get_length(arg2);
-	pointerx = get_pointer(dividend);	// MSB
-	msb1 = bigcell[pointerx];
-	if (msb1 > msb2) {
-	    q = msb1 / msb2;
-
-	} else {
-	    lmsb1 =
-		(long long int) bigcell[pointerx] * BIGNUM_BASE +
-		(long long int) bigcell[pointerx - 1];
-	    q = (int) (lmsb1 / (long long int) msb2);
-	    shift--;
-	}
-	subtract =
-	    bigx_shift(bigx_mult1(arg2, bigx_int_to_big(makeint(q))),
-		       shift);
-	dividend = bigx_minus(dividend, subtract);
-
-	// e.g. (div 100000000000000000000000000 25000000000000000000000002) = 3 (not 4)
-	while (negativep(dividend)) {
-	    dividend = plus(dividend, bigx_shift(arg2, shift), 0);
-	    q--;
-	}
-
-    }
-    while (!smallerp(dividend, arg2));
-
-    big_pt0 = save0;		//restore pointer
-    // copy dividend to big_pt0 temporarly area
-
-    len = get_length(dividend);
-    pointer = get_pointer(dividend) - len + 1;	//LSB
-    int i;
-    for (i = 0; i < len; i++) {
-	CHECKBIG0 bigcell[big_pt0++] = bigcell[pointer++];
-    }
-    set_pointer(res, big_pt0 - 1);
-    set_length(res, len);
-    return (res);
+    return (minus(arg1, mult(bigx_div(arg1, arg2), arg2, 0), 0));
 }
 
 
@@ -1026,7 +857,7 @@ int bigx_big_to_flt(int x)
 // bignum remainder of bignum and int
 int bigx_remainder_i(int x, int y)
 {
-    int abs, pointer, len, sign1, sign2;
+    int abs, pointer, len, sign1;
     long long int j, r;
 
     abs = bigx_abs(x);
@@ -1034,13 +865,8 @@ int bigx_remainder_i(int x, int y)
     len = get_length(abs);
     sign1 = get_sign(x);
 
-    j = GET_INT(y);
-    if (j < 0) {
-	j = llabs(j);
-	sign2 = -1;
-    } else {
-	sign2 = 1;
-    }
+    // sign of remainder is same as x
+    j = llabs(GET_INT(y));
 
     r = 0;
 
@@ -1049,15 +875,12 @@ int bigx_remainder_i(int x, int y)
 
 	i = bigcell[pointer];
 	i = i + r * BIGNUM_BASE;
-	if (i >= j)
-	    r = i % j;
-	else
-	    r = i + r;
+	r = i % j;
 	pointer--;
 	len--;
     }
     while (len > 0);
-    return (makeint((int) r * sign1 * sign2));
+    return (makeint((int) r * sign1));
 }
 
 int bigx_div_i(int x, int y)
@@ -1082,7 +905,7 @@ int bigx_div_i(int x, int y)
     r = 0;
 
     big_pt0 = big_pt0 + len;
-    pointer = big_pt0;
+    CHECKBIG0 pointer = big_pt0;
     do {
 	long long int i;
 

@@ -6,473 +6,238 @@
 //#define CHECK   1 //for parser debug check
 
 
-int double_clause(int x)
+
+/*
+operator precedence parser
+
+priority of operator: smaller is stronger. ( ) or simple term is 0.
+xfx: both arguments must be less than priority of operator.
+xfy: right argument may be same priority.
+yfx: left argument may be same priority.
+argmode 0= comma is operator, 1= comma is separator of argument or list
+*/
+int prefix_weight(int op)
 {
-    if (structurep(x) && car(x) == NECK && structurep(caddr(x)) && car(caddr(x)) == NECK)	// double :- 
-	return (1);
+    int opt;
+
+    if (!singlep(op))
+	return (0);
+    opt = GET_OPT(op);
+    if (opt == FX || opt == FY)
+	return (GET_CDR(op));
+    else if (mixturep(op))
+	return (get_1st_weight(op));
     else
 	return (0);
+}
+
+int infix_weight(int op)
+{
+    int opt;
+
+    if (!singlep(op))
+	return (0);
+    opt = GET_OPT(op);
+    if (opt == XFX || opt == XFY || opt == YFX || opt == XF || opt == YF)
+	return (GET_CDR(op));
+    else if (mixturep(op))
+	return (get_2nd_weight(op));
+    else
+	return (0);
+}
+
+// current token is end of term
+static int endtokenp(int argmode)
+{
+    return (stok.type == PERIOD || stok.type == RPAREN
+	    || stok.type == RBRACKET || stok.type == RCURL
+	    || stok.type == FILEEND
+	    || (stok.type == VERTICAL && (argmode || !virtical_flag))
+	    || (stok.type == COMMA && argmode));
+}
+
+// current token -> infix or postfix operator. if it is not operator return NIL
+static int infix_token(void)
+{
+    int i, op;
+    int property[4] = { OPE, USER, SYS, COMP };
+
+    switch (stok.type) {
+    case COMMA:
+	return (AND);
+    case SEMICOLON:
+	return (OR);
+    case VERTICAL:
+	strcpy(stok.buf, "|");
+	break;
+    case OPERATOR:
+    case BUILTIN:
+    case COMPILED:
+    case ATOMOBJ:
+	break;
+    default:
+	return (NIL);
+    }
+    for (i = 0; i < 4; i++) {
+	op = getatom(stok.buf, property[i], hash(stok.buf));
+	if (op != 0 && infix_weight(op) > 0)
+	    return (op);
+    }
+    return (NIL);
+}
+
+static int token_name(void)
+{
+    if (stok.type == ATOMOBJ || stok.type == VARIABLE
+	|| stok.type == OPERATOR || stok.type == BUILTIN
+	|| stok.type == COMPILED || stok.type == FUNCTION
+	|| stok.type == INTEGER || stok.type == LONGNUM
+	|| stok.type == BIGNUM || stok.type == FLOATN)
+	return (makeconst(stok.buf));
+    else
+	return (NIL);
+}
+
+// read operand or prefix notation. weight is set to priority of term
+static int parse_operand(int max, int argmode, int *weight, int th)
+{
+    int item, op, arg, w, argmax, numflag;
+
+    *weight = 0;
+    gettoken(th);
+    if (stok.type == FILEEND)
+	exception(SYNTAX_ERR, makestr("expected period"), NIL, th);
+    if (stok.type == LPAREN) {
+	item = parse_term(1200, 0, th);
+	gettoken(th);
+	if (stok.type != RPAREN && infix_token() != NIL)
+	    exception(SYNTAX_ERR, makestr("illegal priority of operator"),
+		      token_name(), th);
+	else if (stok.type != RPAREN)
+	    exception(SYNTAX_ERR, makestr("not enough right paren"), NIL,
+		      th);
+	return (item);
+    }
+    if (endtokenp(argmode))
+	exception(SYNTAX_ERR, makestr("expected operand"), NIL, th);
+
+    stok.flag = BACK;
+    item = readitem(th);
+    if (!singlep(item) || (prefix_weight(item) == 0
+			   && infix_weight(item) == 0))
+	return (item);
+
+    // item is operator
+    gettoken(th);
+    if (stok.type == LPAREN && stok.space != SKIP)	// e.g. +(1,2)
+	return (cons(item, readparen(th)));
+    numflag = (stok.type == INTEGER || stok.type == LONGNUM
+	       || stok.type == BIGNUM || stok.type == FLOATN
+	       || stok.type == HEXNUM || stok.type == OCTNUM
+	       || stok.type == BINNUM);
+    op = NIL;
+    if (!endtokenp(argmode)) {
+	op = infix_token();
+	if (op != NIL && prefix_weight(op) > 0)
+	    op = NIL;
+    }
+    // operator as an atom. e.g. [+,-] , (*) = X
+    if (endtokenp(argmode) || op != NIL || prefix_weight(item) == 0) {
+	stok.flag = BACK;
+	return (item);
+    }
+    stok.flag = BACK;
+
+    //prefix operator
+    w = prefix_weight(item);
+    argmax = (GET_OPT(item) & FX) ? w - 1 : w;
+    if (w > max) {		// e.g. X = \+ a
+	w = max;
+	if (argmax > max)
+	    argmax = max;
+    }
+    arg = parse_term(argmax, argmode, th);
+    *weight = w;
+    if (item == makeope("-") && numflag && numberp(arg)) {	// -1
+	*weight = 0;
+	arg = mult(arg, makeint(-1), 0);
+	if (open_flag && bignump(arg))
+	    arg = bigx_to_parmanent(arg);
+	return (arg);
+    }
+    return (list2(item, arg));
+}
+
+int parse_term(int max, int argmode, int th)
+{
+    int left, left_weight, op, opt, w, leftmax, rightmax;
+
+    CHECK_STACK;
+    left = parse_operand(max, argmode, &left_weight, th);
+    while (1) {
+	gettoken(th);
+	if (endtokenp(argmode))
+	    break;
+	op = infix_token();
+	if (op == NIL)
+	    exception(SYNTAX_ERR, makestr("expected operator"),
+		      token_name(), th);
+	w = infix_weight(op);
+	opt = GET_OPT(op);
+	leftmax = (opt & (YFX | YF)) ? w : w - 1;
+	rightmax = (opt & XFY) ? w : w - 1;
+	if (w > max || left_weight > leftmax)
+	    break;
+	if (opt & (XF | YF))
+	    left = list2(op, left);
+	else
+	    left = list3(op, left, parse_term(rightmax, argmode, th));
+	left_weight = w;
+    }
+    stok.flag = BACK;
+    return (left);
+}
+
+// read one argument of predicate or one element of list
+static int parse_argument(int th)
+{
+    int res;
+
+    res = parse_term(1199, 1, th);
+    gettoken(th);
+    if (!endtokenp(1)) {
+	if (infix_weight(infix_token()) >= 1200)	// e.g. foo(a :- b)
+	    exception(SYNTAX_ERR, makestr("expected ( )"), res, th);
+	exception(SYNTAX_ERR, makestr("illegal priority of operator"),
+		  token_name(), th);
+    }
+    return (res);
 }
 
 int readparse(int th)
 {
     int res;
 
-    paren_nest = 0;
-    res = parser(NIL, NIL, NIL, NIL, 0, 0, th);
-    if (paren_nest != 0) {
+    gettoken(th);
+    if (stok.type == FILEEND)
+	return (FEND);
+    stok.flag = BACK;
+    res = parse_term(1200, 0, th);
+    gettoken(th);
+    if (stok.type == RPAREN)
 	exception(SYNTAX_ERR, makestr("extra paren"), NIL, th);
-    }
-    if (double_clause(res)) {
-	exception(SYNTAX_ERR, makestr("require period"), res, th);
+    else if (stok.type == FILEEND)
+	exception(SYNTAX_ERR, makestr("expected period"), NIL, th);
+    else if (stok.type != PERIOD) {
+	if (operationp(res) && car(res) == NECK && infix_token() == NECK)
+	    exception(SYNTAX_ERR, makestr("require period"), res, th);
+	else if (infix_token() != NIL)
+	    exception(SYNTAX_ERR, makestr("illegal priority of operator"),
+		      token_name(), th);
+	exception(SYNTAX_ERR, makestr("expected operator"), token_name(),
+		  th);
     }
     return (res);
-}
-
-/*
-terminal 0= period is terminal, 1=
-parsemode 0= comma is operator, 1= comma is separator
-*/
-int
-parser(int operand, int operator, int weight, int spec, int terminal,
-       int parsemode, int th)
-{
-    int temp, temp1, temp2, temp3, w1, w2;
-
-    //for debug
-#if CHECK
-    printf("terminal %d, parsemode %d\n", terminal, parsemode);
-    print(operand);
-    print(operator);
-    printf("\n");
-#endif
-
-
-    gettoken(th);
-    if (stok.type == FILEEND) {	// end of file
-	if (operand != NIL || operator != NIL)
-	    exception(SYNTAX_ERR, makestr("expected period"), NIL, th);
-	return (FEND);
-    }
-    if (terminal == 1
-	&& (stok.type == PERIOD || (parsemode == 1 && stok.type == COMMA)
-	    || stok.type == RBRACKET || stok.type == RPAREN || stok.type == RCURL || stok.type == VERTICAL)) {	//these are terminations
-#if CHECK
-	printf("terminate with terminalmode == 1\n");
-#endif
-	stok.flag = BACK;
-	goto exit;
-    }
-    if (terminal == 0 && stok.type == PERIOD) {	//termination
-#if CHECK
-	printf("terminate with terminalmode == 0\n");
-#endif
-      exit:
-	if (nullp(operator)) {
-	    if (length(operand) != 1)
-		exception(SYNTAX_ERR, makestr("expected operator"), NIL,
-			  th);
-	    else
-		return (car(operand));
-	} else {
-	    if (length(operand) != 2)
-		exception(SYNTAX_ERR, makestr("expected two operand"), NIL,
-			  th);
-	    else
-		return (cons(car(operator), reverse(operand)));
-	}
-    }
-
-    stok.flag = BACK;
-    temp = readitem(th);
-
-#if CHECK
-    print(temp);
-    printf("%d", GET_OPT(temp));
-#endif
-
-    if (terminal == 1 && infix_operator_p(temp) &&
-	!mixturep(temp) && GET_CDR(temp) >= weight) {
-#if CHECK
-	printf("terminate with GET_CDR(%d)>=weight(%d)\n",
-	       GET_CDR(temp), weight);
-#endif
-	unread = temp;
-	goto exit;
-    } else if (terminal == 1 && infix_operator_p(temp) &&
-	       mixturep(temp) && get_2nd_weight(temp) >= weight &&
-	       !(nullp(operand) && nullp(operator))) {
-#if CHECK
-	printf("terminate with get_2nd_weight(%d)>=weight(%d)\n",
-	       get_2nd_weight(temp), weight);
-#endif
-	unread = temp;
-	goto exit;
-    }
-    //operator as an atom
-    if (parsemode == 1 && infix_operator_p(temp)) {
-	gettoken(th);
-	if ((parsemode == 1 && stok.type == COMMA) ||
-	    stok.type == RBRACKET ||
-	    stok.type == RPAREN || stok.type == RCURL
-	    || stok.type == VERTICAL) {
-#if CHECK
-	    printf("terminate operator as an atom\n");
-#endif
-	    stok.flag = BACK;
-	    return (temp);
-	} else
-	    stok.flag = BACK;
-
-    }
-    //prefix notation
-    if (infix_operator_p(temp) &&
-	length(operand) == length(operator) &&
-	(stok.ch == '(' || stok.ch == NUL) && stok.ahead != ' ' &&
-	GET_OPT(temp) != FX && GET_OPT(temp) != FY) {
-	gettoken(th);
-	if (stok.type == LPAREN) {
-#if CHECK
-	    printf("prefix notation\n");
-#endif
-	    temp1 = cons(temp, readparen(th));
-	    temp2 =
-		parser(cons(temp1, operand), operator, weight, spec,
-		       terminal, parsemode, th);
-	    prefix_flag = 1;
-	    return (temp2);
-	} else {
-	    stok.flag = BACK;
-	}
-    }
-
-    if (infix_operator_p(temp)
-	&& (GET_OPT(temp) == FX || GET_OPT(temp) == FX_XFX
-	    || GET_OPT(temp) == FX_XFY || GET_OPT(temp) == FX_YFX)
-	&& length(operand) == length(operator)) {	//as FX
-	if (GET_OPT(temp) == FX)
-	    w1 = GET_CDR(temp);
-	else
-	    w1 = get_1st_weight(temp);
-
-	if (mixturep(car(operator)))
-	    w2 = get_2nd_weight(car(operator));
-	else
-	    w2 = GET_CDR(car(operator));
-
-#if CHECK
-	printf("fx %d %d\n", w1, w2);
-#endif
-	if (nullp(operator)) {
-#if CHECK
-	    printf("null operator\n");
-#endif
-	    if (w1 == 1200) {
-		temp1 = parser(NIL, NIL, 1201, FX, 0, parsemode, th);
-		return (list2(temp, temp1));
-	    } else {
-		temp1 = parser(NIL, NIL, w1, FX, 1, parsemode, th);
-		return (parser
-			(cons(list2(temp, temp1), operand), operator,
-			 weight, spec, terminal, parsemode, th));
-	    }
-	} else if (w1 < w2) {
-#if CHECK
-	    printf("s1 < w2\n");
-#endif
-	    temp1 =
-		list2(temp, parser(NIL, NIL, w1, FX, 1, parsemode, th));
-	    return (parser
-		    (cons(temp1, operand), operator, weight, spec,
-		     terminal, parsemode, th));
-	}
-    } else if (infix_operator_p(temp)
-	       && (GET_OPT(temp) == FY || GET_OPT(temp) == FY_XFX
-		   || GET_OPT(temp) == FY_XFY || GET_OPT(temp) == FY_YFX)
-	       && length(operand) == length(operator)) {	//as FY
-	if (GET_OPT(temp) == FY)
-	    w1 = GET_CDR(temp);
-	else
-	    w1 = get_1st_weight(temp);
-
-#if CHECK
-	printf("fy %dn", w1);
-#endif
-	temp1 = parser(NIL, NIL, w1 + 1, FY, 1, parsemode, th);
-	if (temp == makeatom("-", OPE) && numberp(temp1))
-	    temp2 = mult(temp1, makeint(-1), 0);
-	else
-	    temp2 = list2(temp, temp1);
-
-	return (parser
-		(cons(temp2, operand), operator, weight, spec, terminal,
-		 parsemode, th));
-    } else if (infix_operator_p(temp) &&
-	       (GET_OPT(temp) == XFX ||
-		GET_OPT(temp) == FX_XFX || GET_OPT(temp) == FY_XFX)) {
-	if (GET_OPT(temp) == XFX)
-	    w1 = GET_CDR(temp);
-	else
-	    w1 = get_2nd_weight(temp);
-
-	if (mixturep(car(operator)))
-	    w2 = get_2nd_weight(car(operator));
-	else
-	    w2 = GET_CDR(car(operator));
-
-#if CHECK
-	printf("xfx %d %d\n", w1, w2);
-#endif
-
-	if (nullp(operator)) {
-#if CHECK
-	    printf("null operator\n");
-#endif
-	    return (parser
-		    (operand, cons(temp, operator), weight, spec, terminal,
-		     parsemode, th));
-	} else if (w1 == w2) {
-#if CHECK
-	    printf("w1 == w2\n");
-#endif
-	    temp1 =
-		list3(temp, car(operand),
-		      parser(NIL, NIL, w1, XFX, 1, parsemode, th));
-	    return (parser
-		    (cons(temp1, cdr(operand)), operator, weight, spec,
-		     terminal, parsemode, th));
-	} else if (w1 < w2) {
-#if CHECK
-	    printf("w1 < w2\n");
-#endif
-	    temp1 = parser(NIL, NIL, w1, XFX, 1, parsemode, th);
-	    if (stok.type == RPAREN) {
-		temp2 = list3(temp, car(operand), temp1);
-		temp3 = list3(car(operator), cadr(operand), temp2);
-		return (temp3);
-	    } else {
-		temp2 = list3(temp, car(operand), temp1);
-		return (parser
-			(cons(temp2, cdr(operand)), operator, weight, spec,
-			 terminal, parsemode, th));
-	    }
-	} else {
-#if CHECK
-	    printf("w1 > w2\n");
-#endif
-	    temp1 = cons(car(operator), reverse(operand));
-	    return (parser
-		    (list1(temp1), cons(temp, cdr(operator)), weight, spec,
-		     terminal, parsemode, th));
-	}
-    } else if (infix_operator_p(temp) &&
-	       (GET_OPT(temp) == YFX ||
-		GET_OPT(temp) == FX_YFX || GET_OPT(temp) == FY_YFX)) {
-	if (GET_OPT(temp) == YFX)
-	    w1 = GET_CDR(temp);
-	else
-	    w1 = get_2nd_weight(temp);
-
-	if (mixturep(car(operator)))
-	    w2 = get_2nd_weight(car(operator));
-	else
-	    w2 = GET_CDR(car(operator));
-
-#if CHECK
-	printf("yfx %d %d\n", w1, w2);
-#endif
-	if (nullp(operator)) {
-#if CHECK
-	    printf("null operator\n");
-#endif
-	    temp1 =
-		parser(operand, cons(temp, operator), w1, YFX, 1,
-		       parsemode, th);
-	    return (parser
-		    (list1(temp1), NIL, weight, spec, terminal,
-		     parsemode, th));
-	} else if (w1 == w2) {
-#if CHECK
-	    printf("s1 == w2\n");
-#endif
-	    temp1 = parser(NIL, NIL, w1, YFX, 1, parsemode, th);
-	    temp2 =
-		list3(temp, cons(car(operator), reverse(operand)), temp1);
-	    return (parser
-		    (list1(temp2), NIL, weight, spec, terminal,
-		     parsemode, th));
-	} else if (w1 < w2) {
-#if CHECK
-	    printf("s1 < w2\n");
-#endif
-	    temp1 = parser(NIL, NIL, w1, YFX, 1, parsemode, th);
-	    temp2 = list3(temp, car(operand), temp1);
-	    return (parser
-		    (cons(temp2, cdr(operand)), operator, weight, spec,
-		     terminal, parsemode, th));
-	} else {
-#if CHECK
-	    printf("s1 > w2\n");
-#endif
-	    temp1 = cons(car(operator), reverse(operand));
-	    return (parser
-		    (list1(temp1), cons(temp, cdr(operator)), weight, spec,
-		     terminal, parsemode, th));
-	}
-    } else if (infix_operator_p(temp) &&
-	       (GET_OPT(temp) == XFY ||
-		GET_OPT(temp) == FX_XFY || GET_OPT(temp) == FY_XFY)) {
-	if (GET_OPT(temp) == XFY)
-	    w1 = GET_CDR(temp);
-	else
-	    w1 = get_2nd_weight(temp);
-
-	if (mixturep(car(operator)))
-	    w2 = get_2nd_weight(car(operator));
-	else
-	    w2 = GET_CDR(car(operator));
-
-#if CHECK
-	printf("xfy %d %d\n", w1, w2);
-#endif
-	if (nullp(operator)) {
-#if CHECK
-	    printf("null operator\n");
-#endif
-	    return (parser
-		    (operand, cons(temp, operator), weight, XFY, terminal,
-		     parsemode, th));
-	} else if (w1 == w2) {
-#if CHECK
-	    printf("w1 == w2\n");
-#endif
-	    temp1 =
-		parser(list1(car(operand)), list1(temp), w1 + 1, XFY, 1,
-		       parsemode, th);
-	    temp2 = list3(car(operator), cadr(operand), temp1);
-	    return (parser
-		    (list1(temp2), NIL, weight, spec, terminal,
-		     parsemode, th));
-	} else if (w1 < w2) {
-#if CHECK
-	    printf("w1 < w2\n");
-#endif
-	    temp1 =
-		parser(list1(car(operand)), list1(temp), w1 + 1, XFY, 1,
-		       parsemode, th);
-	    if (stok.type == RPAREN) {
-		temp2 = list3(car(operator), cadr(operand), temp1);
-		return (parser
-			(list1(temp2), NIL, weight, spec, terminal,
-			 parsemode, th));
-	    } else {
-		return (parser
-			(cons(temp1, cdr(operand)), operator, weight, spec,
-			 terminal, parsemode, th));
-	    }
-	} else {
-#if CHECK
-	    printf("w1 > w2\n");
-#endif
-	    temp1 = cons(car(operator), reverse(operand));
-	    temp2 =
-		parser(list1(temp1), list1(temp), w1 + 1, XFY, 1,
-		       parsemode, th);
-	    return (parser
-		    (list1(temp2), cdr(operator), weight, spec, terminal,
-		     parsemode, th));
-	}
-    } else if (infix_operator_p(temp) &&
-	       (GET_OPT(temp) == XF ||
-		GET_OPT(temp) == FX_XF || GET_OPT(temp) == FY_XF)) {
-
-	if (GET_OPT(temp) == XF)
-	    w1 = GET_CDR(temp);
-	else
-	    w1 = get_1st_weight(temp);
-
-	if (mixturep(car(operator)))
-	    w2 = get_2nd_weight(temp);
-	else
-	    w2 = GET_CDR(temp);
-
-#if CHECK
-	printf("xf %d %d\n", w1, w2);
-#endif
-	if (nullp(operator)) {
-#if CHECK
-	    printf("null operator\n");
-#endif
-	    temp1 = list2(temp, car(operand));
-	    return (parser
-		    (cons(temp1, NIL), operator, weight, spec, terminal,
-		     parsemode, th));
-	} else if (w1 < w2) {
-#if CHECK
-	    printf("w1 < w2\n");
-#endif
-	    temp1 = list2(temp, car(operand));
-	    return (parser
-		    (cons(temp1, cdr(operand)), operator, weight, spec,
-		     terminal, parsemode, th));
-	} else {
-#if CHECK
-	    printf("w1 > w2\n");
-#endif
-	    temp1 = cons(car(operator), reverse(operand));
-	    temp2 = list2(temp, temp1);
-	    return (parser
-		    (cons(temp2, NIL), NIL, weight, spec, terminal,
-		     parsemode, th));
-	}
-    } else if (infix_operator_p(temp) &&
-	       (GET_OPT(temp) == YF ||
-		GET_OPT(temp) == FX_YF || GET_OPT(temp) == FY_YF)) {
-
-#if CHECK
-	printf("yf\n");
-#endif
-	temp1 = list2(temp, car(operand));
-	return (parser
-		(cons(temp1, cdr(operand)), operator, weight, spec,
-		 terminal, parsemode, th));
-    } else {			//operand
-	if (temp == RIGHTPAREN) {
-	    stok.flag = BACK;
-	    goto exit;
-	} else if (temp == LEFTPAREN) {
-	    paren_nest++;
-	    //check (operator) ex (*)
-	    gettoken(th);
-	    if (stok.ahead == ')') {
-		stok.flag = BACK;
-		temp1 = readitem(th);
-		gettoken(th);	//discard ')'
-		paren_nest--;
-		return (parser
-			(cons(temp1, operand), operator, weight, spec,
-			 terminal, parsemode, th));
-	    }
-	    stok.flag = BACK;
-	    //comma is operator
-	    temp1 = parser(NIL, NIL, 1201, NIL, 0, 0, th);
-	    gettoken(th);	//discard RPAREN
-	    paren_nest--;
-	    return (parser
-		    (cons(temp1, operand), operator, weight, spec,
-		     terminal, parsemode, th));
-	} else {
-	    if (length(operand) >= 2)
-		exception(SYNTAX_ERR, makestr("expected operator"), temp,
-			  th);
-
-	    return (parser
-		    (cons(temp, operand), operator, weight, spec, terminal,
-		     parsemode, th));
-	}
-    }
-
-    return (NIL);
 }
 
 
@@ -529,15 +294,39 @@ void unreadc(char c)
 
 
 
+// back slash of quoted atom is stored as two characters.
+// but '\\+' must be same as operator \+
+static void unescape_operator(void)
+{
+    char str[8];
+    int i, j;
+
+    if (strchr(stok.buf, '\\') == NULL)
+	return;
+    for (i = 0, j = 0; stok.buf[i] != NUL && j < 7; i++) {
+	if (stok.buf[i] == '\\') {
+	    i++;
+	    if (stok.buf[i] != '\\')
+		return;
+	}
+	str[j++] = stok.buf[i];
+    }
+    str[j] = NUL;
+    if (stok.buf[i] == NUL
+	&& (getatom(str, OPE, hash(str)) || getatom(str, SYS, hash(str))
+	    || getatom(str, USER, hash(str))))
+	strcpy(stok.buf, str);
+}
+
 void gettoken(int th)
 {
     int c, c1, pos, i;
 
-    stok.space = NOTSKIP;
     if (stok.flag == BACK) {
 	stok.flag = GO;
 	return;
     }
+    stok.space = NOTSKIP;
 
     if (stok.ch == ')') {
 	stok.type = RPAREN;
@@ -577,7 +366,7 @@ void gettoken(int th)
 
     if (stok.ch == '.') {
 	c = readc();
-	if (c <= ' ') {
+	if (c <= ' ' || c == '%') {
 	    stok.type = PERIOD;
 	    unreadc(c);
 	    stok.ch = NUL;
@@ -628,18 +417,20 @@ void gettoken(int th)
     if (c == '/') {
 	c = readc();
 	if (c == '*') {
-	  reskip:
+	    // skip to end of comment. e.g. /* abc **/ 
+	    c1 = readc();
 	    c = readc();
-	    while (c != '*') {
+	    while (!(c1 == '*' && c == '/')) {
+		if (c == EOF || c1 == EOF) {
+		    stok.type = FILEEND;
+		    exception(SYNTAX_ERR, makestr("not exist */ in file"),
+			      NIL, th);
+		}
+		c1 = c;
 		c = readc();
 	    }
 	    c = readc();
-	    if (c != '/')
-		goto reskip;
-	    else {
-		c = readc();
-		goto skip;
-	    }
+	    goto skip;
 	} else {
 	    unreadc(c);
 	    c = '/';
@@ -690,7 +481,7 @@ void gettoken(int th)
 	return;
     case '.':
 	c = readc();
-	if (c <= ' ') {
+	if (c <= ' ' || c == '%') {
 	    stok.type = PERIOD;
 	    unreadc(c);
 	    return;
@@ -701,25 +492,34 @@ void gettoken(int th)
 	}
     }
     //variant
+    pos = 0;
     if (c == 'v') {
 	c = readc();
 	if (c == '_') {
-	    pos = 0;
 	    c = readc();
 	    while (isdigit(c)) {
 		SETBUF(c) c = readc();
 	    }
-	    SETBUFEND(NUL) stok.type = VARIANT;
-	    stok.ch = c;
-	    stok.ahead = c;
-	    return;
+	    if (pos > 0 && !(isalpha(c) || c == '_' || unicodep(c))) {
+		SETBUFEND(NUL) stok.type = VARIANT;
+		stok.ch = c;
+		stok.ahead = c;
+		return;
+	    }
+	    // it is atom. e.g. v_abc
+	    if (pos + 2 >= BUFSIZE)
+		exception(RESOURCE_ERR, makestr("gettoken"), NIL, 0);
+	    memmove(stok.buf + 2, stok.buf, pos);
+	    stok.buf[0] = 'v';
+	    stok.buf[1] = '_';
+	    pos = pos + 2;
+	} else {
+	    unreadc(c);
+	    c = 'v';
 	}
-	unreadc(c);
-	c = 'v';
     }
     //constant-atom in Unicode
-    if (islower(c) || unicodep(c)) {
-	pos = 0;
+    if (pos > 0 || islower(c) || unicodep(c)) {
 	while ((isalpha(c) || isdigit(c) || c == '_' ||
 		unicodep(c)) && !isatomch(c)) {
 
@@ -871,6 +671,14 @@ void gettoken(int th)
 		else if (c == 'a' || c == 'b' || c == 'f' ||
 			 c == 'n' || c == 'r' || c == 't' || c == 'v') {
 		    stok.buf[pos++] = '\\';
+		} else if (c == 'x') {	// e.g. "\x3042\"
+		    SETBUF('\\') SETBUF(c) c = readc();
+		    while (ishexch(c)) {
+			SETBUF(c) c = readc();
+		    }
+		    if (c != '\\')
+			exception(SYNTAX_ERR, makestr("illegal hex char"),
+				  NIL, th);
 		} else {
 		    exception(SYNTAX_ERR,
 			      makestr("illegal token in quoted atom"), NIL,
@@ -888,6 +696,7 @@ void gettoken(int th)
 
 	SETBUFEND(NUL) stok.ch = NUL;
 	stok.ahead = c;
+	unescape_operator();
 	for (i = 0; i < FUNCTION_NUMBER; i++) {
 	    if (strcmp(function[i], stok.buf) == 0) {
 		stok.type = FUNCTION;
@@ -996,8 +805,29 @@ void gettoken(int th)
 	} else if (c == '\'') {
 	    c = readc();
 	    if (c != '\\') {
-		stok.buf[0] = c;
-		stok.type = CHARCODE;
+		if (c == '\'') {	// 0''' is code of quote
+		    c1 = readc();
+		    if (c1 != '\'')
+			unreadc(c1);
+		}
+		// UTF-8 -> code point
+		i = 0;
+		if (c >= 0xf0) {
+		    c = c & 0x07;
+		    i = 3;
+		} else if (c >= 0xe0) {
+		    c = c & 0x0f;
+		    i = 2;
+		} else if (c >= 0xc0) {
+		    c = c & 0x1f;
+		    i = 1;
+		}
+		while (i > 0) {
+		    c = (c << 6) | (readc() & 0x3f);
+		    i--;
+		}
+		sprintf(stok.buf, "%d", c);
+		stok.type = INTEGER;
 		return;
 	    } else {		/* ex 0'\141\ or 0'\x97\ */
 		c = readc();
@@ -1027,6 +857,10 @@ void gettoken(int th)
 		    return;
 		} else if (c == 'b') {
 		    stok.buf[0] = BS;
+		    stok.type = CHARCODE;
+		    return;
+		} else if (c == '\\' || c == '\'' || c == '"' || c == '`') {
+		    stok.buf[0] = c;
 		    stok.type = CHARCODE;
 		    return;
 		} else if (c == 'x') {
@@ -1103,7 +937,7 @@ void gettoken(int th)
 	SETBUFEND(NUL)
 	    if (strlen(stok.buf) <= 9)
 	    stok.type = INTEGER;
-	else if (strlen(stok.buf) <= 19)
+	else if (strlen(stok.buf) <= 18)
 	    stok.type = LONGNUM;
 	else
 	    stok.type = BIGNUM;
@@ -1117,7 +951,7 @@ void gettoken(int th)
 	    SETBUFEND(NUL)
 		if (strlen(stok.buf) <= 9)
 		stok.type = INTEGER;
-	    else if (strlen(stok.buf) <= 19)
+	    else if (strlen(stok.buf) <= 18)
 		stok.type = LONGNUM;
 	    else
 		stok.type = BIGNUM;
@@ -1299,12 +1133,6 @@ int readitem1(int th)
     int temp, temp1;
     char *e, str[ATOMSIZE];
 
-    if (unread != NIL) {
-	temp = unread;
-	unread = NIL;
-	return (temp);
-    }
-
     gettoken(th);
 #if CHECK
     printf("call gettoken from readitem and catch %s\n", stok.buf);
@@ -1344,9 +1172,6 @@ int readitem1(int th)
 
 	    temp1 = readparen(th);
 	    return (cons(temp, temp1));
-	} else if (strcmp(stok.buf, "/") == 0) {
-	    temp1 = readitem(th);
-	    return (list3(SLASH, temp, temp1));
 	} else {
 	    stok.flag = BACK;
 	    return (temp);
@@ -1413,6 +1238,8 @@ int readitem1(int th)
     case CHARCODE:
 	return (makeint(stok.buf[0]));
     case ATOMOBJ:
+	if (strlen(stok.buf) >= STRSIZE)
+	    exception(RESOURCE_ERR, NIL, makestr("strsize"), th);
 	strcpy(str, stok.buf);
 	if (stok.ch == EOL || stok.ch == CR)
 	    goto elseexit1;
@@ -1438,9 +1265,9 @@ int readitem1(int th)
 			  th);
 
 	    temp1 = readparen(th);
-	    prefix_flag = 1;
 	    return (cons(temp, temp1));
-	} else if (strcmp(stok.buf, "/") == 0) {
+	} else if (stok.type == OPERATOR && strcmp(stok.buf, "/") == 0) {
+	    // e.g. foo/2
 	    if (getatom(str, SYS, hash(str)))
 		temp = makeatom(str, SYS);
 	    else if (getatom(str, COMP, hash(str)))
@@ -1452,8 +1279,8 @@ int readitem1(int th)
 	    else
 		temp = makeatom(str, PRED);
 
-	    temp1 = readitem(th);
-	    return (list3(SLASH, temp, temp1));
+	    stok.flag = BACK;
+	    return (temp);
 	} else {
 	  elseexit:
 	    stok.flag = BACK;
@@ -1489,6 +1316,8 @@ int readitem1(int th)
 	return (makeatom(stok.buf, ANONY));
     case VARIANT:
 	temp = atoi(stok.buf);
+	if (temp < 0 || temp >= variant_max - cell_size)
+	    exception(SYNTAX_ERR, makestr("illegal variant"), NIL, th);
 	temp = temp + cell_size;
 	return (temp);
     case STRING:
@@ -1515,150 +1344,81 @@ int readitem1(int th)
 }
 
 
+// read arguments. '(' is already read.
 int readparen(int th)
 {
-    int car, cdr;
+    int res;
 
     gettoken(th);
     if (stok.type == RPAREN)
 	return (NIL);
-    else if (stok.type == LPAREN) {	//assert((foo(X) :- boo(X))).
-	gettoken(th);		//atom as operand ex (*)
-	if (stok.ahead == ')') {
-	    paren_nest++;
-	    stok.flag = BACK;
-	    car = readitem(th);
-	    goto next;
-	}
-	stok.flag = BACK;
-	paren_nest++;
-	car = parser(NIL, NIL, 1201, NIL, 0, 0, th);
-      next:
-	gettoken(th);		//discard ')'
-	paren_nest--;
-	gettoken(th);		//read-ahead
+    stok.flag = BACK;
 
-	if (stok.type == PERIOD) {
+    res = NIL;
+    while (1) {
+	res = cons(parse_argument(th), res);
+	if (stok.type == RPAREN)
+	    return (reverse(res));
+	else if (stok.type == PERIOD || stok.type == FILEEND)
 	    exception(SYNTAX_ERR, makestr("not enough right paren"), NIL,
 		      th);
-	} else if (stok.type == COMMA || stok.type == RPAREN) {
-	    stok.flag = BACK;
-	} else {		// for example (*)=(*)
-	    stok.flag = BACK;
-	    //comma as separater
-	    car = parser(list1(car), NIL, 1201, NIL, 1, 1, th);
-	}
-    } else {
-	stok.flag = BACK;
-	//comma as separater
-	prefix_flag = 0;
-	car = parser(NIL, NIL, 1201, NIL, 1, 1, th);
-	if ((operationp(car) || user_operation_p(car)) &&
-	    heavy999p(GET_CAR(car)) && prefix_flag != 1)
-	    exception(SYNTAX_ERR, makestr("expected ( )"), car, th);
-
-    }
-
-  repeat:
-    gettoken(th);
-    if (stok.type == PERIOD) {
-	exception(SYNTAX_ERR, makestr("not enough right paren"), NIL, th);
-    } else if (stok.type == COMMA) {
-	cdr = readparen(th);
-	return (cons(car, cdr));
-    } else if (stok.type == RPAREN) {
-	return (cons(car, NIL));
-    } else if (stok.type != RCURL && stok.type != VERTICAL &&
-	       stok.type != RBRACKET) {
-	stok.flag = BACK;
-	car = parser(list1(car), NIL, 1201, NIL, 1, 1, th);
-	goto repeat;
-    } else {
-	exception(SYNTAX_ERR, makestr("illegal paren"), NIL, th);
+	else if (stok.type != COMMA)
+	    exception(SYNTAX_ERR, makestr("illegal paren"), NIL, th);
     }
     return (NIL);
 }
 
-
-
+// read elements of list. '[' is already read.
 int readlist(int th)
 {
-    int car, cdr, temp;
+    int elements, res, temp;
 
     gettoken(th);
     if (stok.type == RBRACKET)
 	return (NIL);
-    else if (stok.type == LBRACKET) {
-	car = readlist(th);
-    } else if (stok.type == LPAREN) {
-	gettoken(th);		//operator as operand ex (*)
-	if (stok.ahead == ')') {
-	    stok.flag = BACK;
-	    car = readitem(th);
-	    goto next;
-	}
-	stok.flag = BACK;
-	//comma as operator
-	paren_nest++;
-	car = parser(NIL, NIL, 1201, NIL, 0, 0, th);
-      next:
-	gettoken(th);		//discard ')'
-	paren_nest--;
-	gettoken(th);		//read-ahead
-	if (stok.type == COMMA || stok.type == RBRACKET ||
-	    stok.type == VERTICAL) {
-	    stok.flag = BACK;
-	} else {		// for example (*)=(*)
-	    stok.flag = BACK;
-	    //comma as separater
-	    car = parser(list1(car), NIL, 1201, NIL, 1, 1, th);
-	}
-    } else {
-	stok.flag = BACK;
-	//comma as separater
-	prefix_flag = 0;
-	car = parser(NIL, NIL, 1201, NIL, 1, 1, th);
+    stok.flag = BACK;
 
-	if ((operationp(car) || user_operation_p(car)) &&
-	    heavy999p(GET_CAR(car)) && prefix_flag != 1)
-	    exception(SYNTAX_ERR, makestr("expected ( )"), car, th);
-
+    elements = NIL;
+    res = NIL;
+    while (1) {
+	elements = cons(parse_argument(th), elements);
+	if (stok.type == RBRACKET)
+	    break;
+	else if (stok.type == VERTICAL) {
+	    res = parse_argument(th);
+	    if (stok.type != RBRACKET)
+		exception(SYNTAX_ERR, makestr("illegal partial list"), NIL,
+			  th);
+	    break;
+	} else if (stok.type != COMMA)
+	    exception(SYNTAX_ERR, makestr("illegal list"), NIL, th);
     }
-  repeat:
-    gettoken(th);
-    if (stok.type == VERTICAL) {
-	//comma as separater
-	cdr = NIL;
-	cdr = parser(NIL, NIL, 1201, NIL, 1, 1, th);
-	gettoken(th);		//discard Rbracket
-	if (stok.type != RBRACKET)
-	    exception(SYNTAX_ERR, makestr("illegal partial list"), NIL,
-		      th);
-	temp = cons(car, cdr);
-	SET_AUX(temp, LIST);
-	return (temp);
-    } else if (stok.type == COMMA) {
-	cdr = readlist(th);
-	if (cdr == NIL)
-	    exception(SYNTAX_ERR, makestr("illegal comma in list"), NIL,
-		      th);
-	temp = cons(car, cdr);
-	SET_AUX(temp, LIST);
-	return (temp);
-    } else if (stok.type == RBRACKET) {
-	temp = cons(car, NIL);
-	SET_AUX(temp, LIST);
-	return (temp);
-    } else if (stok.type != RCURL && stok.type != RPAREN
-	       && stok.type != RBRACKET) {
-	stok.flag = BACK;
-	car = parser(list1(car), NIL, 1201, NIL, 1, 1, th);
-	goto repeat;
-    } else {
-	exception(SYNTAX_ERR, makestr("illegal list"), NIL, th);
+    while (!nullp(elements)) {
+	temp = car(elements);
+	elements = cdr(elements);
+	res = listcons(temp, res);
     }
-    return (NIL);
+    return (res);
 }
+
+// read inside of {}. '{' is already read.
+int readcurl(int th)
+{
+    int res;
+
+    gettoken(th);
+    if (stok.type == RCURL)
+	return (NIL);
+    stok.flag = BACK;
+    res = parse_term(1200, 0, th);
+    gettoken(th);
+    if (stok.type != RCURL)
+	exception(SYNTAX_ERR, makestr("illegal curl {}"), NIL, th);
+    return (res);
+}
+
+
+
 
 int readdouble(int th)
 {
@@ -1675,33 +1435,6 @@ int readdouble(int th)
     return (NIL);
 }
 
-int readcurl(int th)
-{
-    int car;
-
-    gettoken(th);
-    if (stok.type == RCURL)
-	return (NIL);
-
-    if (stok.type == LCURL) {
-	car = list2(NCURL, readcurl(th));
-    } else {
-	stok.flag = BACK;
-	//comma as separater
-	car = parser(NIL, NIL, 1201, NIL, 1, 1, th);
-    }
-    gettoken(th);
-    if (stok.type == COMMA) {
-	if (nullp(car))
-	    exception(SYNTAX_ERR, makestr("illeagal curl {}"), NIL, th);
-	else
-	    return (list3(AND, car, readcurl(th)));
-    } else if (stok.type == RCURL) {
-	return (car);
-    } else
-	exception(SYNTAX_ERR, makestr("illegal curl {}"), NIL, th);
-    return (NIL);
-}
 
 //--------------debug tool----------
 void monitor(int x)

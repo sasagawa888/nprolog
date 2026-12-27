@@ -21,21 +21,23 @@ read_csv(File,L) :-
     read_csv1(C,[],[],[],L).
 
 %read_csv1(C,Item,Col,Row,Result)
-read_csv1([],Item,Col,Row,Result) :-
+read_csv1([],[],[],Row,Result) :- !,    % file ends with newline
+    reverse(Row,Result).
+read_csv1([],Item,Col,Row,Result) :- !,
     reverse(Item,Item1),
     atom_codes(A,Item1),
     reverse([A|Col],Col1),
     reverse([Col1|Row],Result).
-read_csv1([44|Cs],Item,Col,Row,Result) :-
+read_csv1([44|Cs],Item,Col,Row,Result) :- !,
     reverse(Item,Item1),
     atom_codes(A,Item1),
     read_csv1(Cs,[],[A|Col],Row,Result).
-read_csv1([13,10|Cs],Item,Col,Row,Result) :-
+read_csv1([13,10|Cs],Item,Col,Row,Result) :- !,
     reverse(Item,Item1),
     atom_codes(A,Item1),
     reverse([A|Col],Col1),
     read_csv1(Cs,[],[],[Col1|Row],Result).
-read_csv1([10|Cs],Item,Col,Row,Result) :-
+read_csv1([10|Cs],Item,Col,Row,Result) :- !,
     reverse(Item,Item1),
     atom_codes(A,Item1),
     reverse([A|Col],Col1),
@@ -140,17 +142,18 @@ is_alpha(C) :- (C >= 65, C =< 90) ; (C >= 97, C =< 122).
 
 change_ext(File, NewExt, NewFile) :-
     atom_codes(File, Codes),
-    change_ext1(Codes,BaseCodes),
+    change_ext1(Codes,BaseCodes),!,
     atom_codes(BaseAtom, BaseCodes),
     atom_concat(BaseAtom, '.', Temp),
     atom_concat(Temp, NewExt, NewFile).
 
-change_ext1([46,47|Cs],[46,47|Bs]) :-
-    change_ext1(Cs,Bs).
+% remove last extension. ignore . in directory name
 change_ext1([],[]).
-change_ext1([46|_],[]).
+change_ext1([46|Cs],[]) :-
+    not(member(46,Cs)),
+    not(member(47,Cs)),!.
 change_ext1([C|Cs],[C|Bs]) :-
-        change_ext1(Cs,Bs).
+    change_ext1(Cs,Bs).
 
 format(X,Y,Z) :- n_format(X,Y,Z).
 

@@ -14,12 +14,17 @@ term_json(T,J) :-
     var(T),
     json_to_term(J,T).
 
-term_to_json(X,J) :-
-    string(X).
+term_to_json(X,X) :-
+    string(X),!.
 
-term_to_json('@true',"true").
+term_to_json(X,Y) :-
+    var(X),!,
+    n_variable_convert(X,A),
+    string_term(Y,A).
 
-term_to_json('@null',"null").
+term_to_json('@true',"true") :- !.
+
+term_to_json('@null',"null") :- !.
 
 term_to_json(X,J) :-
     atom(X),

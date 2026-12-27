@@ -221,7 +221,7 @@ check_single_clause2(P,[]).
 check_single_clause2(P,[L|Ls]) :-
     n_clause_with_arity(P,L,C),
     n_variable_convert(C,C1),
-    detect_single_clause3(C1).
+    detect_single_clause3(C1),
     check_single_clause2(P,Ls).
 
 detect_single_clause3(X) :-

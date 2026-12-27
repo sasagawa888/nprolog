@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <setjmp.h>
 #include "npl.h"
+extern int bag_stack;
 
 
 //---------garbage collection-----------
@@ -32,7 +33,7 @@ void gbc(void)
 
 void markcell(int addr)
 {
-
+  loop:
     if (IS_ALPHA(addr)) {
 	return;
     }
@@ -53,8 +54,8 @@ void markcell(int addr)
     case LONGN:
 	return;
     case STREAM:
-	markcell(cdr(addr));
-	return;
+	addr = cdr(addr);
+	goto loop;
     case SINGLE:
 	markcell(car(addr));
 	markcell(cdr(addr));
@@ -67,10 +68,10 @@ void markcell(int addr)
 
     case STRUCT:
 	markcell(car(addr));
-	markcell(cdr(addr));
 	markcell(GET_VAR(addr));
 	markcell(GET_RECORD(addr));
-	return;
+	addr = cdr(addr);	// long list does not use C stack
+	goto loop;
 
     }
 }
@@ -95,6 +96,10 @@ void gbcmark(void)
     //mark listing-list
     markcell(predicates);
 
+    //mark builtin-list for system/1, and leap point of debugger
+    markcell(builtins);
+    markcell(leap_point);
+
     //mark cells chained by symbol hash table
     for (i = 0; i < HASHTBSIZE; i++)
 	markcell(cell_hash_table[i]);
@@ -102,12 +107,41 @@ void gbcmark(void)
     //mark key-list for key/1
     markcell(key_list);
 
+    //mark constraints of CLPFD
+    markcell(fd_sets);
+    markcell(fd_doms);
+    markcell(fd_vars);
+
     //mark hash table of recordh term
     for (i = 0; i < HASHTBSIZE; i++) {
 	for (j = 0; j < record_pt; j++) {
 	    markcell(record_hash_table[i][j]);
 	}
     }
+    //mark global lists and templates of error term
+    markcell(bag_list);
+    markcell(bag_stack);
+    markcell(nonfree_list);
+    markcell(spy_list);
+    markcell(reconsult_list);
+    markcell(execute_list);
+    markcell(dynamic_list);
+    markcell(op_list);
+    markcell(op_list_init);
+    markcell(instantiation_tag);
+    markcell(uninstantiation_tag);
+    markcell(type_tag);
+    markcell(domain_tag);
+    markcell(exsistence_tag);
+    markcell(permisson_tag);
+    markcell(context_tag);
+    markcell(syntax_tag);
+    markcell(evaluation_tag);
+    markcell(representation_tag);
+    markcell(consistency_tag);
+    markcell(resource_tag);
+    markcell(system_tag);
+
     //mark stream
     markcell(standard_input);
     markcell(standard_output);
@@ -116,20 +150,24 @@ void gbcmark(void)
     markcell(output_stream);
     markcell(error_stream);
 
-    //mark stack
-    for (i = 0; i < thread_num; i++) {
+    //mark stack, binding of variant and working area
+    for (i = 0; i <= thread_num && i < THREADSIZE; i++) {
 	for (j = 0; j < sp[i]; j++) {
 	    if (alpha_variable_p(stack[j][i]))
-		markcell(variant[stack[j][i] - cell_size][j]);
+		markcell(variant[stack[j][i] - cell_size][i]);
 	    else
 		markcell(stack[j][i]);
+	}
+	for (j = wp_min[i]; j < wp[i]; j++) {
+	    markcell(car(j));
+	    markcell(cdr(j));
 	}
     }
 }
 
 void gbcsweep(void)
 {
-    int addr;
+    int addr, i;
 
     addr = 0;
     while (addr < HEAPSIZE) {
@@ -142,6 +180,10 @@ void gbcsweep(void)
 	}
 	addr++;
     }
+    //clear mark of working area
+    for (i = 0; i <= thread_num && i < THREADSIZE; i++)
+	for (addr = wp_min[i]; addr < wp[i]; addr++)
+	    NOMARK_CELL(addr);
 }
 
 void clrcell(int addr)

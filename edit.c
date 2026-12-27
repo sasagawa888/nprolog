@@ -589,21 +589,21 @@ void restore_bracket_buffer(int col)
 }
 
 
+static int is_fragment_char(char c)
+{
+    return (c > ' ' && c != DEL && c != '(' && c != ')' && c != ',');
+}
+
 char *get_fragment_buffer(int col)
 {
     static char str[80];
     int pos;
 
-    while (col >= 0 &&
-	   buffer[col][0] != ' ' &&
-	   buffer[col][0] != ',' &&
-	   buffer[col][0] != '(' && buffer[col][0] != ')') {
+    while (col > 0 && is_fragment_char(buffer[col - 1][0]))
 	col--;
-    }
-    col++;
     pos = 0;
-    while (buffer[col][0] != ' ' &&
-	   buffer[col][0] != '(' && buffer[col][0] >= ' ') {
+    while (is_fragment_char(buffer[col][0])
+	   && pos < (int) sizeof(str) - 1) {
 	str[pos] = buffer[col][0];
 	col++;
 	pos++;
@@ -663,6 +663,8 @@ int replace_fragment_buffer(char *newstr, int col)
     oldstr = get_fragment_buffer(col);
     m = strlen(oldstr);
     n = strlen(newstr);
+    while (is_fragment_char(buffer[col][0]))	// end of fragment
+	col++;
     col--;
     while (m > 0) {
 	backspace_buffer(col);
@@ -730,55 +732,84 @@ int count_col_buffer(int x)
 
 int check_balance_period(void)
 {
-    int col, paren, bracket, quote, string, period;
+    int col, paren, bracket, c, quote, last;
 
-    col = paren = bracket = quote = string = period = 0;
-
-    while (buffer[col][0] != 0) {
-	if (buffer[col][0] == '(')
+    paren = bracket = 0;
+    last = 0;
+    for (col = 0; (c = buffer[col][0]) != NUL && c != EOL; col++) {
+	if (c == '%')		// comment
+	    break;
+	else if (c == '/' && buffer[col + 1][0] == '*') {
+	    col = col + 2;
+	    while (!(buffer[col][0] == '*' && buffer[col + 1][0] == '/')) {
+		if (buffer[col][0] == NUL || buffer[col][0] == EOL)
+		    return 0;
+		col++;
+	    }
+	    col++;
+	    continue;
+	} else if (c == '0' && buffer[col + 1][0] == '\''
+		   && buffer[col + 2][0] != NUL && buffer[col + 2][0] != EOL
+		   && (col == 0 || !isalnum((unsigned char)
+					    buffer[col - 1][0]))) {
+	    // character code 0'c
+	    if (buffer[col + 2][0] == '\\'
+		|| (buffer[col + 2][0] == '\'' && buffer[col + 3][0] == '\''))
+		col++;
+	    col = col + 2;
+	    last = '0';
+	    continue;
+	} else if (c == '\'' || c == '"' || c == '$') {
+	    quote = c;
+	    col++;
+	    while (buffer[col][0] != quote) {
+		if (buffer[col][0] == '\\')
+		    col++;
+		if (buffer[col][0] == NUL || buffer[col][0] == EOL)
+		    return 0;
+		col++;
+	    }
+	} else if (c == '(')
 	    paren++;
-	else if (buffer[col][0] == ')')
+	else if (c == ')')
 	    paren--;
-	else if (buffer[col][0] == '[')
+	else if (c == '[')
 	    bracket++;
-	else if (buffer[col][0] == ']')
+	else if (c == ']')
 	    bracket--;
-	else if (col == 0 && buffer[col][0] == '\'')
-	    quote++;
-	else if (col > 0 && buffer[col][0] == '\''
-		 && buffer[col - 1][0] != '\\')
-	    quote++;
-	else if (col == 0 && buffer[col][0] == '$')
-	    quote++;
-	else if (col > 0 && buffer[col][0] == '$'
-		 && buffer[col - 1][0] != '\\')
-	    quote++;
-	col++;
+	if (c != ' ' && c != TAB)
+	    last = c;
     }
+    return (paren == 0 && bracket == 0 && last == '.');
+}
 
-    // check period at line end.
-    col = 0;
-    while (buffer[col][0] != 0 && buffer[col][0] != EOL) {
-	col++;
-    }
-    col--;
 
-    while (col > 0) {
-	if (buffer[col][0] == ' ') {
-	    col--;
-	} else if (buffer[col][0] == '.') {
-	    period = 1;
-	    break;
-	} else {
-	    break;
-	}
-    }
+/* move to previous/next character (UTF-8) */
+static int prev_col_buffer(int j)
+{
+    if (j > 0)
+	j--;
+    while (j > 0 && (buffer[j][0] & 0xc0) == 0x80)
+	j--;
+    return (j);
+}
 
-    if (paren == 0 && bracket == 0 && quote % 2 == 0 && string % 2 == 0
-	&& period == 1)
-	return 1;
+static int next_col_buffer(int j)
+{
+    if (buffer[j][0] == NUL || buffer[j][0] == EOL)
+	return (j);
+    j++;
+    while ((buffer[j][0] & 0xc0) == 0x80)
+	j++;
+    return (j);
+}
 
-    return 0;
+static void delete_char_buffer(int j)
+{
+    int n;
+
+    for (n = next_col_buffer(j) - j; n > 0; n--)
+	backspace_buffer(j);
 }
 
 
@@ -825,6 +856,8 @@ int read_line(int flag)
 	c = n_getch();
       loop:
 	switch (c) {
+	case EOF:
+	    return (EOF);
 	case EOL:
 	    if (!check_balance_period()) {
 		printf
@@ -835,7 +868,7 @@ int read_line(int flag)
 		ESCMVU;
 		ESCMVLEFT(left_margin);
 		display_buffer();
-		ESCMVLEFT(j + left_margin);
+		ESCMVLEFT(count_col_buffer(j) + left_margin);
 		break;
 	    }
 	    for (j = 0; j < BUFSIZE; j++) {
@@ -855,19 +888,11 @@ int read_line(int flag)
 	case DEL:
 	    if (j <= 0)
 		break;
-	    j--;
-	    for (k = j; k < BUFSIZE - 1; k++)
-		buffer[k][0] = buffer[k + 1][0];
+	    j = prev_col_buffer(j);
+	    delete_char_buffer(j);
 	    display_buffer();
+	    reset_paren_bracket_buffer();
 	    ESCMVLEFT(count_col_buffer(j) + left_margin);
-	    if (ed_rparen_col > i)
-		ed_rparen_col--;
-	    if (ed_lparen_col > i)
-		ed_lparen_col--;
-	    if (ed_lbracket_col > j)
-		ed_lbracket_col--;
-	    if (ed_rbracket_col > j)
-		ed_rbracket_col--;
 	    break;
 	case 25:		//ctrl+Y
 	  up_history:
@@ -889,8 +914,8 @@ int read_line(int flag)
 	    break;
 	case 22:		//ctrl+V
 	  down_history:
-	    if (line <= 1)
-		line = 1;
+	    if (line <= 0)
+		break;		// no newer history
 	    for (j = 0; j < BUFSIZE; j++)
 		buffer[j][0] = buffer[j][line - 1];
 	    for (j = 0; j < BUFSIZE; j++)
@@ -907,12 +932,14 @@ int read_line(int flag)
 	    switch (c) {
 	    case TAB:
 		find_candidate_buffer(j);	//completion
-		if (ed_candidate_pt == 0)
-		    break;
+		if (ed_candidate_pt == 0) {
+		    c = n_getch();
+		    goto loop;
+		}
 		else if (ed_candidate_pt == 1) {
 		    j = replace_fragment_buffer(ed_candidate[0], j);
 		    display_buffer();
-		    ESCMVLEFT(j + left_margin);
+		    ESCMVLEFT(count_col_buffer(j) + left_margin);
 		} else {
 		    k = 0;
 		    ESCSCR;
@@ -949,7 +976,7 @@ int read_line(int flag)
 		    ESCMVU;
 		    ESCMVLEFT(left_margin);
 		    display_buffer();
-		    ESCMVLEFT(j + left_margin);
+		    ESCMVLEFT(count_col_buffer(j) + left_margin);
 		}
 		c = n_getch();
 		goto loop;
@@ -963,7 +990,7 @@ int read_line(int flag)
 	    case LEFT:
 		if (j <= 0)
 		    break;
-		j--;
+		j = prev_col_buffer(j);
 		restore_paren_buffer(j);
 		restore_bracket_buffer(j);
 		emphasis_lparen_buffer(j);
@@ -974,9 +1001,7 @@ int read_line(int flag)
 		break;
 
 	    case RIGHT:
-		if (buffer[j][0] == 0)
-		    break;
-		j++;
+		j = next_col_buffer(j);
 		restore_paren_buffer(j);
 		restore_bracket_buffer(j);
 		emphasis_lparen_buffer(j);
@@ -986,18 +1011,29 @@ int read_line(int flag)
 		ESCMVLEFT(count_col_buffer(j) + left_margin);
 		break;
 
+	    default:		// Delete, Home, End ...  ESC [ n ~
+		k = c;
+		while (c >= '0' && c <= '9')
+		    c = n_getch();
+		if (k == '3' && c == '~') {
+		    delete_char_buffer(j);
+		    display_buffer();
+		    reset_paren_bracket_buffer();
+		    ESCMVLEFT(count_col_buffer(j) + left_margin);
+		}
+		break;
 	    }
 	    break;
 
 	default:
 	    //limit terminal width
-	    if (buffer[ed_width - 6][0] != 0) {
+	    if (ed_width > 6 && buffer[ed_width - 6][0] != 0) {
 		c = n_getch();
 		goto loop;
 	    }
 
 	    if (isUni2(c)) {
-		for (k = BUFSIZE - 1; k > j; k--)
+		for (k = BUFSIZE - 1; k >= j + 2; k--)
 		    buffer[k][0] = buffer[k - 2][0];
 		buffer[j++][0] = c;
 		c = n_getch();
@@ -1013,7 +1049,7 @@ int read_line(int flag)
 		if (ed_lbracket_col >= j - 2)
 		    ed_lbracket_col = ed_rbracket_col + 2;
 	    } else if (isUni3(c)) {
-		for (k = BUFSIZE - 1; k > j; k--)
+		for (k = BUFSIZE - 1; k >= j + 3; k--)
 		    buffer[k][0] = buffer[k - 3][0];
 		buffer[j++][0] = c;
 		c = n_getch();
@@ -1031,7 +1067,7 @@ int read_line(int flag)
 		if (ed_lbracket_col >= j - 3)
 		    ed_lbracket_col = ed_rbracket_col + 3;
 	    } else if (isUni4(c)) {
-		for (k = BUFSIZE - 1; k > j; k--)
+		for (k = BUFSIZE - 1; k >= j + 4; k--)
 		    buffer[k][0] = buffer[k - 4][0];
 		buffer[j++][0] = c;
 		c = n_getch();
@@ -1051,7 +1087,7 @@ int read_line(int flag)
 		if (ed_lbracket_col >= j - 4)
 		    ed_lbracket_col = ed_rbracket_col + 4;
 	    } else if (isUni5(c)) {
-		for (k = BUFSIZE - 1; k > j; k--)
+		for (k = BUFSIZE - 1; k >= j + 5; k--)
 		    buffer[k][0] = buffer[k - 5][0];
 		buffer[j++][0] = c;
 		c = n_getch();
@@ -1073,7 +1109,7 @@ int read_line(int flag)
 		if (ed_lbracket_col >= j - 5)
 		    ed_lbracket_col = ed_rbracket_col + 5;
 	    } else if (isUni6(c)) {
-		for (k = BUFSIZE - 1; k > j; k--)
+		for (k = BUFSIZE - 1; k >= j + 6; k--)
 		    buffer[k][0] = buffer[k - 6][0];
 		buffer[j++][0] = c;
 		c = n_getch();
@@ -1103,10 +1139,10 @@ int read_line(int flag)
 		display_buffer();
 		reset_paren_bracket_buffer();
 		if (c == '(' || c == ')' || c == '[' || c == ']') {
-		    emphasis_lparen_buffer(count_col_buffer(j - 1));
-		    emphasis_rparen_buffer(count_col_buffer(j - 1));
-		    emphasis_lbracket_buffer(count_col_buffer(j - 1));
-		    emphasis_rbracket_buffer(count_col_buffer(j - 1));
+		    emphasis_lparen_buffer(j - 1);
+		    emphasis_rparen_buffer(j - 1);
+		    emphasis_lbracket_buffer(j - 1);
+		    emphasis_rbracket_buffer(j - 1);
 		} else {
 		    if (ed_rparen_col >= j - 1)
 			ed_rparen_col++;

@@ -4,10 +4,70 @@
 #include <string.h>
 #include <stdlib.h>
 #include <unistd.h>
-#include <stdlib.h>
 #include "npl.h"
 
 #define UNBOUND -1
+#define FD_VARS 32		// limit of declared variables
+#define FD_IDXS 256		// limit of declared + free variables
+#define FD_QUEUES 2048		// limit of arcs
+#define FD_FREE 999999999	// free variable is in -FD_FREE..FD_FREE
+#define FD_BIG 4000000000000000000LL	// saturation of the interval calculation
+
+typedef long long int fdint;
+
+/* fd_sets is the list of posted constraints and fd_doms is the list of
+ * [Var|Min..Max]. The variables are kept as they are (not converted), so that
+ * n_label sees the bindings that are done after posting.
+ */
+static int fd_exprs;		// constraints under labeling (converted)
+static int fd_label_max;	// number of labeled variables 
+static int fd_epoch;		// changes when other label used the tables
+static int fd_owner;		// thread which posted constraints
+
+/* copy term to heap, variables are not changed */
+static int fd_copy(int x, int th)
+{
+    int res;
+
+    if (nullp(x) || !structurep(x))
+	return (x);
+    res = cons(fd_copy(car(x), th), fd_copy(cdr(x), th));
+    SET_AUX(res, GET_AUX(x));
+    return (res);
+}
+
+static int fd_groundp(int x)
+{
+    if (nullp(x))
+	return (1);
+    else if (structurep(x))
+	return (fd_groundp(car(x)) && fd_groundp(cdr(x)));
+    else
+	return (!variablep(x));
+}
+
+int fd_satisfiable(int expr);
+
+/* Element of fd_sets and fd_doms is [stamp|term]. The stamp is the stack 
+ * pointer after pushing a dummy binding. When backtracking returns to a point
+ * before the post, unbind() calls fd_undo() and the element is removed. 
+ */
+static int fd_post(int term, int lst, int th)
+{
+    bindsym(makevariant(th), NIL, th);
+    fd_owner = th;
+    return (cons(cons(makeint(sp[th]), term), lst));
+}
+
+void fd_undo(int bindings, int th)
+{
+    if (th != fd_owner)
+	return;
+    while (!nullp(fd_sets) && GET_INT(car(car(fd_sets))) > bindings)
+	fd_sets = cdr(fd_sets);
+    while (!nullp(fd_doms) && GET_INT(car(car(fd_doms))) > bindings)
+	fd_doms = cdr(fd_doms);
+}
 
 int b_n_add_constraint(int arglist, int rest, int th)
 {
@@ -16,8 +76,13 @@ int b_n_add_constraint(int arglist, int rest, int th)
     n = length(arglist);
     ind = makeind("add_constraint", n, th);
     if (n == 1) {
-	arg1 = revderef(car(arglist), th);
-	fd_sets = listcons(variable_convert1(arg1), fd_sets);
+	arg1 = deref(car(arglist), th);
+	if (fd_groundp(arg1)) {
+	    if (fd_satisfiable(arg1) == NO)
+		return (NO);
+	    return (prove_all(rest, sp[th], th));
+	}
+	fd_sets = fd_post(fd_copy(arg1, th), fd_sets, th);
 	return (prove_all(rest, sp[th], th));
     }
     exception(ARITY_ERR, ind, arglist, th);
@@ -26,13 +91,16 @@ int b_n_add_constraint(int arglist, int rest, int th)
 
 int b_n_constraint_set(int arglist, int rest, int th)
 {
-    int n, ind, arg1;
+    int n, ind, arg1, sets, res;
 
     n = length(arglist);
     ind = makeind("constraint_set", n, th);
     if (n == 1) {
 	arg1 = car(arglist);
-	if (unify(arg1, reverse(fd_sets), th) == YES)
+	res = NIL;
+	for (sets = fd_sets; !nullp(sets); sets = cdr(sets))
+	    res = wlistcons(cdr(car(sets)), res, th);
+	if (unify(arg1, res, th) == YES)
 	    return (prove_all(rest, sp[th], th));
 
 	return (NO);
@@ -41,30 +109,51 @@ int b_n_constraint_set(int arglist, int rest, int th)
     return (NO);
 }
 
+/* check Min..Max */
+static void fd_check_range(int range, int ind, int th)
+{
+    if (!structurep(range) || !eqlp(car(range), makeconst(".."))
+	|| length(range) != 3)
+	exception(ILLEGAL_ARGS, ind, range, th);
+    if (variablep(cadr(range)) || variablep(caddr(range)))
+	exception(INSTANTIATION_ERR, ind, range, th);
+    if (!integerp(cadr(range)))
+	exception(NOT_INT, ind, cadr(range), th);
+    if (!integerp(caddr(range)))
+	exception(NOT_INT, ind, caddr(range), th);
+}
+
+static int fd_add_domain(int lst, int range, int ind, int rest, int th)
+{
+    int elt;
+
+    while (!nullp(lst)) {
+	elt = car(lst);
+	if (integerp(elt)) {
+	    if (GET_INT(elt) < GET_INT(cadr(range))
+		|| GET_INT(elt) > GET_INT(caddr(range)))
+		return (NO);
+	} else if (!variablep(elt))
+	    exception(NOT_INT, ind, elt, th);
+	else
+	    fd_doms =
+		fd_post(cons(elt, fd_copy(range, th)), fd_doms, th);
+	lst = cdr(lst);
+    }
+    return (prove_all(rest, sp[th], th));
+}
 
 int b_n_constraint_var(int arglist, int rest, int th)
 {
-    int n, ind, arg1, arg2, var, min, max;
+    int n, ind, arg1, arg2;
 
     n = length(arglist);
     ind = makeind("constraint_var", n, th);
     if (n == 2) {
-	arg1 = car(arglist);
-	arg2 = cadr(arglist);
-
-	var = variable_convert1(revderef(arg1, th));
-	SET_ARITY(var, fd_var_max);
-	SET_VAR(var, 1);
-	fd_vars = cons(var, fd_vars);
-	min = GET_INT(cadr(arg2));
-	max = GET_INT(caddr(arg2));
-	fd_min[fd_var_max] = min;
-	fd_max[fd_var_max] = max;
-	fd_len[fd_var_max] = max - min;
-	fd_var_max++;
-	if (fd_var_max > 32)
-	    exception(SYSTEM_ERR, ind, arglist, th);
-	return (prove_all(rest, sp[th], th));
+	arg1 = deref(car(arglist), th);
+	arg2 = deref(cadr(arglist), th);
+	fd_check_range(arg2, ind, th);
+	return (fd_add_domain(wlist1(arg1, th), arg2, ind, rest, th));
     }
     exception(ARITY_ERR, ind, arglist, th);
     return (NO);
@@ -72,51 +161,38 @@ int b_n_constraint_var(int arglist, int rest, int th)
 
 int b_n_constraint_vars(int arglist, int rest, int th)
 {
-    int n, ind, arg1, arg2, elt, var, min, max;
+    int n, ind, arg1, arg2;
 
     n = length(arglist);
     ind = makeind("constraint_vars", n, th);
     if (n == 2) {
-	arg1 = car(arglist);
-	arg2 = cadr(arglist);
-
-	while (arg1 != NIL) {
-	    elt = car(arg1);
-	    var = variable_convert1(revderef(elt, th));
-	    SET_ARITY(var, fd_var_max);
-	    SET_VAR(var, 1);
-	    fd_vars = cons(var, fd_vars);
-	    min = GET_INT(cadr(arg2));
-	    max = GET_INT(caddr(arg2));
-	    fd_min[fd_var_max] = min;
-	    fd_max[fd_var_max] = max;
-	    fd_len[fd_var_max] = max - min;
-	    fd_var_max++;
-	    if (fd_var_max > 32)
-		exception(SYSTEM_ERR, ind, arglist, th);
-	    arg1 = cdr(arg1);
-	}
-	return (prove_all(rest, sp[th], th));
+	arg1 = deref(car(arglist), th);
+	arg2 = deref(cadr(arglist), th);
+	if (!nullp(arg1) && (!listp(arg1) || length(arg1) < 0))
+	    exception(NOT_LIST, ind, arg1, th);
+	fd_check_range(arg2, ind, th);
+	return (fd_add_domain(arg1, arg2, ind, rest, th));
     }
     exception(ARITY_ERR, ind, arglist, th);
     return (NO);
 }
 
 
-
+/* all_different(Xs) is kept as a constraint */
 int b_all_different(int arglist, int rest, int th)
 {
-    int n, ind, arg1, idx;
+    int n, ind, arg1;
 
     n = length(arglist);
     ind = makeind("all_different", n, th);
     if (n == 1) {
-	arg1 = variable_convert1(revderef(car(arglist), th));
-	while (arg1 != NIL) {
-	    idx = GET_ARITY(car(arg1));
-	    fd_unique[idx] = 1;
-	    arg1 = cdr(arg1);
-	}
+	arg1 = deref(car(arglist), th);
+	if (nullp(arg1))
+	    return (prove_all(rest, sp[th], th));
+	if (!listp(arg1) || length(arg1) < 0)
+	    exception(NOT_LIST, ind, arg1, th);
+	arg1 = cons(makeconst("all_different"), cons(fd_copy(arg1, th), NIL));
+	fd_sets = fd_post(arg1, fd_sets, th);
 	return (prove_all(rest, sp[th], th));
     }
     exception(ARITY_ERR, ind, arglist, th);
@@ -124,697 +200,386 @@ int b_all_different(int arglist, int rest, int th)
 }
 
 
-
-int fd_eq(int x)
+/* 1 if x is the structure whose functor is op */
+static int fd_functor(int x, char *op)
 {
-    if (structurep(x) && eqlp(car(x), makeconst("#=")))
-	return (1);
-    else
-	return (0);
+    return (strcmp(GET_NAME(car(x)), op) == 0);
 }
 
-int fd_neq(int x)
-{
-    if (structurep(x) && eqlp(car(x), makeconst("#\\=")))
-	return (1);
-    else
-	return (0);
-}
-
-int fd_greater(int x)
-{
-    if (structurep(x) && eqlp(car(x), makeconst("#>")))
-	return (1);
-    else
-	return (0);
-}
-
-int fd_eqgreater(int x)
-{
-    if (structurep(x) && eqlp(car(x), makeconst("#>=")))
-	return (1);
-    else
-	return (0);
-}
-
-int fd_smaller(int x)
-{
-    if (structurep(x) && eqlp(car(x), makeconst("#<")))
-	return (1);
-    else
-	return (0);
-}
-
-int fd_eqsmaller(int x)
-{
-    if (structurep(x) && eqlp(car(x), makeconst("#<=")))
-	return (1);
-    else
-	return (0);
-}
-
-
-void fd_push(int x)
-{
-    fd_selected[fd_sel_idx] = x;
-    fd_sel_idx++;
-}
-
-void fd_pop()
-{
-    fd_sel_idx--;
-}
-
-int fd_duplicate(int x)
+static int fd_removed_p(int idx, int x)
 {
     int i;
 
-    for (i = 0; i < fd_sel_idx; i++) {
-	if (fd_selected[i] == x)
-	    return (1);
-    }
-    return (0);
-}
-
-int fd_removed_p(int idx, int x)
-{
-    int i;
-
-    if (idx > fd_len[idx])
-	return (0);
     for (i = 0; i < fd_rem_idx[idx]; i++) {
 	if (fd_removed[idx][i] == x)
 	    return (1);
     }
-
     return (0);
 }
 
-void increment(int idx)
+/*
+*  interval calculation
+*/
+
+static fdint fd_sat(__int128 x)
 {
-    fd_domain[idx]++;
-    if (fd_unique[idx] == 0) {
-	if (fd_removed_p(idx, fd_domain[idx]))
-	    fd_domain[idx]++;
-	return;
-    } else {
-	while (1) {
-	    if (fd_duplicate(fd_domain[idx] + fd_min[idx]))
-		fd_domain[idx]++;
-	    else if (fd_removed_p(idx, fd_domain[idx]))
-		fd_domain[idx]++;
-	    else
-		break;
-	}
+    if (x > FD_BIG)
+	return (FD_BIG);
+    else if (x < -FD_BIG)
+	return (-FD_BIG);
+    else
+	return ((fdint) x);
+}
+
+static fdint fd_min2(fdint x, fdint y)
+{
+    return (x < y ? x : y);
+}
+
+static fdint fd_max2(fdint x, fdint y)
+{
+    return (x > y ? x : y);
+}
+
+static void fd_mult(fdint a, fdint b, fdint c, fdint d, fdint * lo,
+		    fdint * hi)
+{
+    fdint p, q, r, s;
+
+    p = fd_sat((__int128) a * c);
+    q = fd_sat((__int128) a * d);
+    r = fd_sat((__int128) b * c);
+    s = fd_sat((__int128) b * d);
+    *lo = fd_min2(fd_min2(p, q), fd_min2(r, s));
+    *hi = fd_max2(fd_max2(p, q), fd_max2(r, s));
+}
+
+/* extend lo..hi with a..b // d */
+static void fd_div(fdint a, fdint b, fdint d, fdint * lo, fdint * hi)
+{
+    *lo = fd_min2(*lo, fd_min2(a / d, b / d));
+    *hi = fd_max2(*hi, fd_max2(a / d, b / d));
+}
+
+/* y >= 0 */
+static fdint fd_expt(fdint x, fdint y)
+{
+    fdint res = 1;
+
+    if (x == 0 || x == 1)
+	return (y == 0 ? 1 : x);
+    if (x == -1)
+	return (y % 2 == 0 ? 1 : -1);
+    while (y > 0 && res != FD_BIG && res != -FD_BIG) {
+	res = fd_sat((__int128) res * x);
+	y--;
     }
-
-}
-
-
-int next_domain()
-{
-    int i;
-
-
-    if (fd_domain[0] > fd_len[0])
-	return (COMPLETE);	// all incremented
-
-    i = 0;
-    // find unbind var index
-    while (i < fd_var_max) {
-	if (fd_domain[i] == UNBOUND) {
-	    increment(i);
-	    fd_var_idx = i;
-	    if (fd_unique[i] == 1)
-		fd_push(fd_domain[i] + fd_min[i]);
-	    return (YES);
-	}
-	i++;
-    }
-    i = fd_var_max - 1;
-    // increment
-    increment(i);
-    // carry
-    if (fd_domain[i] > fd_len[i]) {
-	fd_domain[i] = UNBOUND;
-	if (fd_unique[i] == 1)
-	    fd_pop();
-	if (i == 0)
-	    return (NO);	//all incremented
-	i--;
-	while (i >= 0) {
-	    increment(i);
-	    // already incremented
-	    if (fd_domain[i] > fd_len[i]) {
-		if (i == 0)
-		    return (COMPLETE);
-		fd_domain[i] = UNBOUND;
-		if (fd_unique[i] == 1)
-		    fd_pop();
-		i--;
-		fd_var_idx = i;
-	    } else {
-		fd_var_idx = i;
-		if (fd_unique[i] == 1) {
-		    fd_pop();
-		    fd_push(fd_domain[i] + fd_min[i]);
-		}
-		return (YES);
-	    }
-	}
-    } else {
-	if (fd_unique[i] == 1) {
-	    fd_pop();
-	    fd_push(fd_domain[i] + fd_min[i]);
-	}
-	return (YES);
-    }
-    return (NO);
-}
-
-int prune_domain()
-{
-    int i;
-
-    if (fd_domain[0] > fd_len[0])
-	return (COMPLETE);	// all incremented
-
-    i = fd_var_idx;
-    // increment
-    increment(i);
-    // carry
-    if (fd_domain[i] > fd_len[i]) {
-	fd_domain[i] = UNBOUND;
-	if (fd_unique[i] == 1)
-	    fd_pop();
-	i--;
-	while (i >= 0) {
-	    increment(i);
-	    // already incremented
-	    if (fd_domain[i] > fd_len[i]) {
-		if (i == 0)
-		    return (COMPLETE);
-		fd_domain[i] = UNBOUND;
-		if (fd_unique[i] == 1)
-		    fd_pop();
-		// if unique variable remove duplicate data
-		i--;
-		fd_var_idx = i;
-	    } else {
-		fd_var_idx = i;
-		if (fd_unique[i] == 1) {
-		    fd_pop();
-		    fd_push(fd_domain[i] + fd_min[i]);
-		}
-		return (YES);
-	    }
-	}
-
-    } else {
-	if (fd_unique[i] == 1) {
-	    fd_pop();
-	    fd_push(fd_domain[i] + fd_min[i]);
-	}
-	return (YES);
-    }
-    return (NO);
-}
-
-
-int fd_plus(int x)
-{
-    if (structurep(x) && eqlp(car(x), makeconst("+")))
-	return (1);
-    else
-	return (0);
-}
-
-int fd_minus(int x)
-{
-    if (structurep(x) && eqlp(car(x), makeconst("-")))
-	return (1);
-    else
-	return (0);
-}
-
-int fd_mult(int x)
-{
-    if (structurep(x) && eqlp(car(x), makeconst("*")))
-	return (1);
-    else
-	return (0);
-}
-
-int fd_div(int x)
-{
-    if (structurep(x) && eqlp(car(x), makeconst("//")))
-	return (1);
-    else
-	return (0);
-}
-
-int fd_mod(int x)
-{
-    if (structurep(x) && eqlp(car(x), makeconst("mod")))
-	return (1);
-    else
-	return (0);
-}
-
-int fd_expt(int x)
-{
-    if (structurep(x) && eqlp(car(x), makeconst("**")))
-	return (1);
-    else if (structurep(x) && eqlp(car(x), makeconst("^")))
-	return (1);
-    else
-	return (0);
-}
-
-int fd_compute_expt(int x, int y)
-{
-    int res = 1;
-    int base = x;
-
-    while (y > 0) {
-	if (y % 2 == 1) {
-	    res *= base;
-	}
-	base *= base;
-	y /= 2;
-    }
+    if (y > 0 && y % 2 == 1 && x < 0)
+	res = -res;
     return (res);
 }
 
-void unbind_free_var()
+/* calculate the interval of form. 
+ * return 0 if form has no value (e.g. X // 0) 
+ */
+static int fd_range(int form, fdint * lo, fdint * hi)
 {
-    int i;
+    fdint a, b, c, d;
+    int idx;
 
-    for (i = 0; i < fd_var_free; i++) {
-	fd_domain[i + fd_var_max] = UNBOUND;
-	fd_min[i + fd_var_max] = -999999999;
-	fd_max[i + fd_var_max] = 999999999;
-    }
-}
-
-int free_variablep(int x)
-{
-
-    if (compiler_variable_p(x) && GET_VAR(x) == 2)
+    if (integerp(form)) {
+	*lo = *hi = GET_INT(form);
 	return (1);
-    else
-	return (0);
-}
-
-int out_of_max(int left, int right)
-{
-    if (left >= 999999999 || right >= 999999999)
+    } else if (longnump(form)) {
+	*lo = *hi = GET_LONG(form);
 	return (1);
-    else
-	return (0);
-}
-
-int out_of_min(int left, int right)
-{
-    if (left <= -999999999 || right <= -999999999)
-	return (1);
-    else
-	return (0);
-}
-
-
-int fd_analyze1(int form, int flag)
-{
-    int idx, left, right;
-    if (numberp(form))
-	return (GET_INT(form));
-    else if (compiler_variable_p(form)) {
+    } else if (nullp(form) || numberp(form) || stringp(form))
+	exception(NOT_INT, makestr("clpfd"), form, 0);
+    else if (!structurep(form)) {
+	if (!compiler_variable_p(form) || GET_VAR(form) == 0)
+	    exception(NOT_INT, makestr("clpfd"), form, 0);
 	idx = GET_ARITY(form);
-	// new free variable
-	if (GET_VAR(form) == 0) {
-	    idx = fd_var_max + fd_var_free;
-	    SET_ARITY(form, idx);
-	    SET_VAR(form, 2);
-	    fd_vars = cons(form, fd_vars);
-	    fd_min[idx] = -999999999;
-	    fd_max[idx] = 999999999;
-	    fd_var_free++;
+	if (fd_domain[idx] != UNBOUND)
+	    *lo = *hi = (fdint) fd_min[idx] + fd_domain[idx];
+	else {
+	    *lo = fd_min[idx];
+	    *hi = fd_max[idx];
 	}
+	return (1);
+    }
 
-	if (fd_domain[idx] == UNBOUND && flag == 0) {
-	    fd_analyze_sw = 1;
-	    return (fd_min[idx]);
-	} else if (fd_domain[idx] == UNBOUND && flag == 1) {
-	    fd_analyze_sw = 1;
-	    return (fd_max[idx]);
-	} else
-	    return (fd_domain[idx] + fd_min[idx]);
-    } else if (fd_plus(form)) {
-	left = fd_analyze1(cadr(form), flag);
-	right = fd_analyze1(caddr(form), flag);
-	if (out_of_min(left, right))
-	    return (-999999999);
-	else if (out_of_max(left, right))
-	    return (999999999);
-	else
-	    return (left + right);
-    } else if (fd_minus(form)) {
-	left = fd_analyze1(cadr(form), flag);
-	right = fd_analyze1(caddr(form), 1 - flag);	/* min-max, max-min */
-	if (out_of_min(left, right))
-	    return (-999999999);
-	else if (out_of_max(left, right))
-	    return (999999999);
-	else
-	    return (left - right);
-    } else if (fd_mult(form)) {
-	left = fd_analyze1(cadr(form), flag);
-	right = fd_analyze1(caddr(form), flag);
-	if (out_of_min(left, right))
-	    return (-999999999);
-	else if (out_of_max(left, right))
-	    return (999999999);
-	else
-	    return (left * right);
-    } else if (fd_div(form)) {
-	left = fd_analyze1(cadr(form), flag);
-	right = fd_analyze1(caddr(form), flag);
-	return (left / right);
-    } else if (fd_mod(form)) {
-	int sw = fd_analyze_sw;
-	fd_analyze_sw = 0;
-	left = fd_analyze1(cadr(form), flag);
-	right = fd_analyze1(caddr(form), flag);
-	if (fd_analyze_sw && left >= 0 && right > 0) {
-	    /* mod is not monotonic: X mod N is in 0..N-1 */
-	    return (flag == 0 ? 0 : right - 1);
+    if (length(form) == 2 && fd_functor(form, "-")) {
+	if (!fd_range(cadr(form), &a, &b))
+	    return (0);
+	*lo = -b;
+	*hi = -a;
+	return (1);
+    }
+
+    if (length(form) != 3)
+	exception(ILLEGAL_ARGS, makestr("clpfd"), form, 0);
+    if (!fd_range(cadr(form), &a, &b) || !fd_range(caddr(form), &c, &d))
+	return (0);
+
+    if (fd_functor(form, "+")) {
+	*lo = fd_sat((__int128) a + c);
+	*hi = fd_sat((__int128) b + d);
+    } else if (fd_functor(form, "-")) {
+	*lo = fd_sat((__int128) a - d);
+	*hi = fd_sat((__int128) b - c);
+    } else if (fd_functor(form, "*")) {
+	fd_mult(a, b, c, d, lo, hi);
+    } else if (fd_functor(form, "//")) {
+	if (c == 0 && d == 0)
+	    return (0);
+	*lo = FD_BIG;
+	*hi = -FD_BIG;
+	if (c < 0) {		// divisor is c..min(d,-1) 
+	    fd_div(a, b, c, lo, hi);
+	    fd_div(a, b, fd_min2(d, -1), lo, hi);
 	}
-	fd_analyze_sw = fd_analyze_sw || sw;
-	return (left % right);
-    } else if (fd_expt(form)) {
-	left = fd_analyze1(cadr(form), flag);
-	right = fd_analyze1(caddr(form), flag);
-	return (fd_compute_expt(left, right));
-    }
-    return (NO);
-}
-
-/* if form has unbind variable [min,max]
- * if form has no unbind variable [val] 
-*/
-int fd_analyze(int form)
-{
-    int res1, res2;
-
-    fd_analyze_sw = 0;		// switch if form has unbind variable 1, else 0
-    res1 = fd_analyze1(form, 0);
-    if (!fd_analyze_sw)
-	return (wlist1(res1, 0));
-    else {
-	res2 = fd_analyze1(form, 1);
-	return (wlist2(res1, res2, 0));
-    }
-
-}
-
-
-int domain_to_value(int varlist, int th);
-int domain_to_value(int varlist, int th)
-{
-    int var, val, idx;
-
-    if (nullp(varlist))
-	return (NIL);
-    else {
-	var = variable_convert1(car(varlist));
-	idx = GET_ARITY(var);
-	val = makeint(fd_domain[idx] + fd_min[idx]);
-	return (listcons(val, domain_to_value(cdr(varlist), th)));
-    }
-
-}
-
-int in_interval(int value, int range)
-{
-    if (car(range) <= car(value)
-	&& (cadr(range) >= car(value)))
-	return (1);
-    else
-	return (0);
-}
-
-int in_greater(int value, int range)
-{
-    if (car(range) <= car(value) + 1 && (cadr(range) >= car(value) + 1))
-	return (1);
-    else
-	return (0);
-}
-
-int in_eqgreater(int value, int range)
-{
-    if (car(range) <= car(value) + 1 && (cadr(range) >= car(value) + 1)) {
-	return (1);
-    } else if (car(range) <= car(value)
-	       && (cadr(range) >= car(value))) {
-	return (1);
+	if (d > 0) {		// divisor is max(c,1)..d
+	    fd_div(a, b, fd_max2(c, 1), lo, hi);
+	    fd_div(a, b, d, lo, hi);
+	}
+    } else if (fd_functor(form, "mod")) {
+	if (c == 0 && d == 0)
+	    return (0);
+	if (a == b && c == d) {
+	    a = a % c;
+	    if (a != 0 && (a < 0) != (c < 0))
+		a = a + c;
+	    *lo = *hi = a;
+	} else {		// mod is not monotonic
+	    *lo = (c < 0 ? c + 1 : 0);
+	    *hi = (d > 0 ? d - 1 : 0);
+	    if (a >= 0 && c > 0)
+		*hi = fd_min2(*hi, b);
+	}
+    } else if (fd_functor(form, "^") || fd_functor(form, "**")) {
+	if (a == b && c == d) {
+	    if (c < 0) {	// 1 ^ -1 = 1, 2 ^ -1 is not integer 
+		if (a != 1 && a != -1)
+		    return (0);
+		c = -c;
+	    }
+	    *lo = *hi = fd_expt(a, c);
+	} else {
+	    fdint m, e;
+	    m = fd_max2(a < 0 ? -a : a, b < 0 ? -b : b);
+	    e = fd_max2(d, 1);
+	    *hi = fd_max2(fd_expt(m, e), 1);
+	    if (a < 0)
+		*lo = -*hi;
+	    else if (a > 0 && c >= 0)
+		*lo = fd_expt(a, c);
+	    else
+		*lo = 0;
+	}
     } else
-	return (0);
+	exception(ILLEGAL_ARGS, makestr("clpfd"), form, 0);
+    return (1);
 }
 
-int in_smaller(int value, int range)
-{
-    if (car(range) <= car(value) - 1 && (cadr(range) >= car(value) - 1))
-	return (1);
-    else
-	return (0);
-}
 
-int in_eqsmaller(int value, int range)
+/* no two elements which have the same value */
+static int fd_different(int lst)
 {
-    if (car(range) <= car(value) - 1 && (cadr(range) >= car(value) - 1)) {
-	return (1);
+    int rest;
+    fdint a, b, c, d;
+
+    while (!nullp(lst)) {
+	if (!fd_range(car(lst), &a, &b))
+	    return (NO);
+	if (a == b) {
+	    rest = cdr(lst);
+	    while (!nullp(rest)) {
+		if (!fd_range(car(rest), &c, &d) || (c == d && a == c))
+		    return (NO);
+		rest = cdr(rest);
+	    }
+	}
+	lst = cdr(lst);
     }
-    if (car(range) <= car(value)
-	&& (cadr(range) >= car(value))) {
-	return (1);
-    } else
-	return (0);
+    return (YES);
 }
 
-
-int overlap(int left, int right)
-{
-    if (!(car(right) > cadr(left))
-	|| ((car(left) > cadr(right))))
-	return (1);
-    else
-	return (0);
-}
-
+/* YES: always true, NO: always false, UNKNOWN: depends on unbound variables */
 int fd_satisfiable(int expr)
 {
-    int left, right;
-
-    if (expr == NIL)
-	return (YES);
+    fdint a, b, c, d;
 
     proof[0]++;
-    left = fd_analyze(cadr(expr));
-    right = fd_analyze(caddr(expr));
-    //print(expr);print(left);print(right);printf("\n");
-    if (fd_eq(expr)) {		//#=
-	if (length(left) == 1 && length(right) == 1) {
-	    if (car(left) == car(right))	// value left ==value right
-		return (YES);
-	    else
-		return (NO);
-	} else if (length(left) == 2 && length(right) == 1) {
-	    if (free_variablep(cadr(expr))) {
-		fd_domain[GET_ARITY(cadr(expr))] = car(right);
-		fd_min[GET_ARITY(cadr(expr))] = 0;
-		return (YES);
-	    } else if (in_interval(right, left))	// value right is in_interval range left
-		return (YES);
-	    else
-		return (UNKNOWN);
-	} else if (length(left) == 1 && length(right) == 2) {
-	    if (in_interval(left, right))	// value left is in_interval range right
-		return (YES);
-	    else
-		return (UNKNOWN);
-	} else if (length(left) == 2 && length(right) == 2) {
-	    if (overlap(left, right))	// range left and range right has overlap
-		return (YES);
-	    else
-		return (UNKNOWN);
-	}
-    } else if (fd_neq(expr)) {	//#\=
-	if (length(left) == 1 && length(right) == 1) {
-	    if (!(car(left) == car(right)))	// value left != value right
-		return (YES);
-	    else
-		return (NO);
-	} else if (length(left) == 2 && length(right) == 1) {
-	    if (!in_interval(right, left))	// value right is not in_interval left range
-		return (YES);
-	    else
-		return (UNKNOWN);
-	} else if (length(left) == 1 && length(right) == 2) {
-	    if (!in_interval(left, right))	// value left is not in_interval right range
-		return (YES);
-	    else
-		return (UNKNOWN);
-	} else if (length(left) == 2 && length(right) == 2) {
-	    if (!overlap(left, right))	// range left and range right has no overlap
-		return (YES);
-	    else
-		return (UNKNOWN);
-	}
-    } else if (fd_smaller(expr)) {	//#<
-	if (length(left) == 1 && length(right) == 1) {
-	    if (car(left) < car(right))	// value left < value right
-		return (YES);
-	    else
-		return (NO);
-	} else if (length(left) == 2 && length(right) == 1) {
-	    if (cadr(left) < car(right))	//max of range < value
-		return (YES);
-	    else
-		return (UNKNOWN);
-	} else if (length(left) == 1 && length(right) == 2) {
-	    if (car(left) < car(right))	//min of range  < value
-		return (YES);
-	    else
-		return (UNKNOWN);
-	} else if (length(left) == 2 && length(right) == 2) {
-	    if (cadr(left) < car(right))	//max of range left < min of range right
-		return (YES);
-	    else
-		return (UNKNOWN);
-	}
-    } else if (fd_eqsmaller(expr)) {	//#<=
-	if (length(left) == 1 && length(right) == 1) {
-	    if (car(left) <= car(right))	//value left < value right
-		return (YES);
-	    else
-		return (NO);
-	} else if (length(left) == 2 && length(right) == 1) {
-	    if (cadr(left) <= car(right))	//max of range <= value
-		return (YES);
-	    else
-		return (UNKNOWN);
-	} else if (length(left) == 1 && length(right) == 2) {
-	    if (car(left) <= car(right))	//min of range  <= value
-		return (YES);
-	    else
-		return (UNKNOWN);
-	} else if (length(left) == 2 && length(right) == 2) {
-	    if (cadr(left) <= car(right))	//max of range left <= min of range right
-		return (YES);
-	    else
-		return (UNKNOWN);
-	}
-    } else if (fd_greater(expr)) {	//#>
-	if (length(left) == 1 && length(right) == 1) {
-	    if (car(left) > car(right))	// value left > value right
-		return (YES);
-	    else
-		return (NO);
-	} else if (length(left) == 2 && length(right) == 1) {
-	    if (car(left) > car(right))	//min of range > value
-		return (YES);
-	    else
-		return (UNKNOWN);
-	} else if (length(left) == 1 && length(right) == 2) {
-	    if (car(left) > cadr(right))	//value of max of range
-		return (YES);
-	    else
-		return (UNKNOWN);
-	} else if (length(left) == 2 && length(right) == 2) {
-	    if (car(left) > cadr(right))	//min of range left > max of range right
-		return (YES);
-	    else
-		return (UNKNOWN);
-	}
-    } else if (fd_eqgreater(expr)) {	//#>=
-	if (length(left) == 1 && length(right) == 1) {
-	    if (car(left) >= car(right))
-		return (YES);
-	    else
-		return (NO);
-	} else if (length(left) == 2 && length(right) == 1) {
-	    if (car(left) >= car(right))	//min of range > value
-		return (YES);
-	    else
-		return (UNKNOWN);
-	} else if (length(left) == 1 && length(right) == 2) {
-	    if (car(left) >= cadr(right))	//value of max of range
-		return (YES);
-	    else
-		return (UNKNOWN);
-	} else if (length(left) == 2 && length(right) == 2) {
-	    if (car(left) >= cadr(right))	//min of range left > max of range right
-		return (YES);
-	    else
-		return (UNKNOWN);
-	}
+    if (fd_functor(expr, "all_different"))
+	return (fd_different(cadr(expr)));
+
+    if (!fd_range(cadr(expr), &a, &b) || !fd_range(caddr(expr), &c, &d))
+	return (NO);
+
+    if (fd_functor(expr, "#=")) {
+	if (b < c || d < a)
+	    return (NO);
+	else if (a == b && c == d)
+	    return (YES);
+    } else if (fd_functor(expr, "#\\=")) {
+	if (b < c || d < a)
+	    return (YES);
+	else if (a == b && c == d)
+	    return (NO);
+    } else if (fd_functor(expr, "#<")) {
+	if (b < c)
+	    return (YES);
+	else if (a >= d)
+	    return (NO);
+    } else if (fd_functor(expr, "#<=")) {
+	if (b <= c)
+	    return (YES);
+	else if (a > d)
+	    return (NO);
+    } else if (fd_functor(expr, "#>")) {
+	if (a > d)
+	    return (YES);
+	else if (b <= c)
+	    return (NO);
+    } else if (fd_functor(expr, "#>=")) {
+	if (a >= d)
+	    return (YES);
+	else if (b < c)
+	    return (NO);
     }
     return (UNKNOWN);
 }
 
-int fd_generate(int sets)
-{
-    int res;
 
-    if (sets == NIL)
-	return (YES);
-    else {
-	res = fd_satisfiable(car(sets));
-	if (res == YES || res == UNKNOWN)
-	    return (fd_generate(cdr(sets)));
-	else if (res == NO)
-	    return (NO);
+/*
+*  free variables (not declared with in, ins)
+*/
+
+/* the value of form must be in lo..hi. narrow free variables in form.
+ * return 0 if there is no value 
+ */
+static int fd_narrow(int form, fdint lo, fdint hi, int *changed)
+{
+    fdint a, b, c, d;
+    int idx;
+
+    if (!structurep(form)) {
+	if (numberp(form) || GET_VAR(form) != 2)
+	    return (1);
+	idx = GET_ARITY(form);
+	if (lo > fd_min[idx]) {
+	    fd_min[idx] = (int) fd_min2(lo, FD_FREE + 1);
+	    *changed = 1;
+	}
+	if (hi < fd_max[idx]) {
+	    fd_max[idx] = (int) fd_max2(hi, -FD_FREE - 1);
+	    *changed = 1;
+	}
+	return (fd_min[idx] <= fd_max[idx]);
     }
-    return (NO);
+    if (length(form) == 2)
+	return (fd_narrow(cadr(form), -hi, -lo, changed));
+
+    if (!fd_range(cadr(form), &a, &b) || !fd_range(caddr(form), &c, &d))
+	return (0);
+    if (fd_functor(form, "+"))
+	return (fd_narrow
+		(cadr(form), fd_sat((__int128) lo - d),
+		 fd_sat((__int128) hi - c), changed)
+		&& fd_narrow(caddr(form), fd_sat((__int128) lo - b),
+			     fd_sat((__int128) hi - a), changed));
+    else if (fd_functor(form, "-"))
+	return (fd_narrow
+		(cadr(form), fd_sat((__int128) lo + c),
+		 fd_sat((__int128) hi + d), changed)
+		&& fd_narrow(caddr(form), fd_sat((__int128) a - hi),
+			     fd_sat((__int128) b - lo), changed));
+    else if (fd_functor(form, "*")) {
+	int x = cadr(form);
+
+	if (a == b) {		// constant * form
+	    x = caddr(form);
+	    c = a;
+	} else if (c != d)
+	    return (1);
+	if (c == 0)
+	    return (1);
+	if (c < 0) {
+	    a = -hi;
+	    b = -lo;
+	    c = -c;
+	} else {
+	    a = lo;
+	    b = hi;
+	}
+	// ceiling(a/c) .. floor(b/c)
+	a = (a > 0 ? (a + c - 1) / c : a / c);
+	b = (b < 0 ? -((-b + c - 1) / c) : b / c);
+	return (fd_narrow(x, a, b, changed));
+    }
+    return (1);
 }
 
-int fd_solve()
+static void fd_unbind_free(void)
 {
-    int res, res1;
+    int i;
 
-  loop:
-
-    // constraint generate&test
-    res = fd_generate(fd_sets);
-    if (res == YES) {
-	// if all variables are bounded, then success
-	if (fd_domain[0] != UNBOUND && fd_var_idx == fd_var_max - 1)
-	    return (YES);
-
-	// if there are unbound variable, then next domain
-	res1 = next_domain();
-	// if domain is all selected, then end return complete
-	if (res1 == COMPLETE)
-	    return (COMPLETE);
-	goto loop;
-    } else if (res == NO) {
-	unbind_free_var();
-	// if constraint set is not satistificate, then prune and go on
-	res1 = prune_domain();
-	// if domain is all selected, then end return complete
-	if (res1 == COMPLETE)
-	    return (COMPLETE);
-	goto loop;
-    } else if (res == UNKNOWN) {
-	// if there is possibility, then go on solving 
-	res1 = next_domain();
-	// if domain is all selected, then end return complete
-	if (res1 == COMPLETE)
-	    return (COMPLETE);
-	goto loop;
+    for (i = fd_var_max; i < fd_var_max + fd_var_free; i++) {
+	fd_domain[i] = UNBOUND;
+	fd_min[i] = -FD_FREE;
+	fd_max[i] = FD_FREE;
     }
+}
 
+/* test all constraints. free variables get their values here. */
+static int fd_generate(int rounds)
+{
+    int sets, changed;
+    fdint a, b, c, d;
+
+    fd_unbind_free();
+    do {
+	changed = 0;
+	for (sets = fd_exprs; !nullp(sets); sets = cdr(sets)) {
+	    int expr = car(sets);
+
+	    if (fd_satisfiable(expr) == NO)
+		return (NO);
+	    if (fd_var_free > 0 && fd_functor(expr, "#=")) {
+		if (!fd_range(cadr(expr), &a, &b)
+		    || !fd_range(caddr(expr), &c, &d)
+		    || !fd_narrow(cadr(expr), c, d, &changed)
+		    || !fd_range(cadr(expr), &a, &b)
+		    || !fd_narrow(caddr(expr), a, b, &changed))
+		    return (NO);
+	    }
+	}
+    } while (changed && --rounds > 0);
+    return (YES);
+}
+
+
+/*
+ * search. increment variable i, and go on until all variables are bound.
+ * i is -1 when there is no more domain. 
+ */
+static int fd_solve(int i)
+{
+    while (i >= 0) {
+	do {
+	    fd_domain[i]++;
+	} while (fd_domain[i] <= fd_len[i]
+		 && fd_removed_p(i, fd_domain[i]));
+	if (fd_domain[i] > fd_len[i]) {
+	    // all incremented, then back to the previous variable
+	    fd_domain[i] = UNBOUND;
+	    i--;
+	} else if (i < fd_var_max - 1) {
+	    if (fd_generate(2) == YES)
+		i++;
+	} else if (fd_generate(100) == YES)
+	    return (YES);
+    }
     return (NO);
 }
 
@@ -824,359 +589,62 @@ int fd_solve()
 */
 
 // each element [var1,var2,expr]
-void fd_enqueue(int x)
+static void fd_enqueue(int x)
 {
-    fd_queue[fd_enque_idx] = x;
-    fd_enque_idx++;
-
-    if (fd_enque_idx > 2048)
-	exception(SYSTEM_ERR, makestr("fd_enque"), makeint(fd_enque_idx),
-		  0);
+    // arcs are only for efficiency. if the queue is full, fd_solve does all.
+    if (fd_enque_idx < FD_QUEUES)
+	fd_queue[fd_enque_idx++] = x;
 }
 
-int fd_dequeue()
+static void fd_add_removed(int idx, int x)
 {
-    int res;
-
-    res = fd_queue[fd_deque_idx];
-    fd_deque_idx++;
-    return (res);
-}
-
-
-void fd_enqueue_affected_arcs(int idx)
-{
-    int i, arc;
-
-    for (i = 0; i < fd_deque_idx; i++) {
-	arc = fd_queue[i];
-	if (GET_ARITY(car(arc)) == idx)
-	    fd_enqueue(arc);
-    }
-}
-
-void fd_add_removed(int idx, int x)
-{
-    int i;
-
-    // if already removed return
-    for (i = 0; i < fd_rem_idx[idx]; i++) {
-	if (fd_removed[idx][i] == x)
-	    return;
-    }
+    if (fd_rem_idx[idx] >= 256 || fd_removed_p(idx, x))
+	return;
 
     fd_removed[idx][fd_rem_idx[idx]] = x;
     fd_rem_idx[idx]++;
 
-    fd_rem_sw = 1;
-    if (fd_trace) {
-	printf("remove val=%d\n", fd_min[idx] + fd_domain[idx]);
-    }
-
+    if (fd_trace)
+	printf("remove val=%d\n", fd_min[idx] + x);
 }
 
-int fd_find_variables(int expr)
+/* list of declared variables in expr */
+static int fd_find_variables(int expr, int th)
 {
-    if (compiler_variable_p(expr))
-	return (wlist1(expr, 0));
+    if (nullp(expr))
+	return (NIL);
     else if (structurep(expr))
-	return (append(fd_find_variables(cadr(expr)),
-		       (fd_find_variables(caddr(expr)))));
+	return (append(fd_find_variables(cadr(expr), th),
+		       length(expr) ==
+		       3 ? fd_find_variables(caddr(expr), th) : NIL));
+    else if (!numberp(expr) && compiler_variable_p(expr)
+	     && GET_VAR(expr) == 1)
+	return (wlist1(expr, th));
     else
 	return (NIL);
 }
 
-int pair_with(int x, int lst)
+static void fd_enqueue_arc(int expr, int th)
 {
-    if (nullp(lst))
-	return (NIL);
-    else
-	return (wcons(wlist2(x, car(lst), 0), pair_with(x, cdr(lst)), 0));
-}
+    int vars, rest;
 
-int comb_two1(int head, int tail)
-{
-    if (nullp(head))
-	return (NIL);
-    else
-	return (append(pair_with(car(head), tail),
-		       comb_two1(cdr(head), cdr(tail))));
-}
-
-
-// combination of 2 elements. [a,b,c] -> [[a,b],[a,c],[b.c]]
-int comb_two(int lst)
-{
-    return (comb_two1(lst, cdr(lst)));
-}
-
-void fd_enqueue_arc(int expr)
-{
-    int vars, pairs, pair, arc;
-
-    vars = fd_find_variables(expr);
-    pairs = comb_two(vars);
-
-    while (!nullp(pairs)) {
-	pair = car(pairs);
-	arc = wlist3(car(pair), cadr(pair), expr, 0);
-	fd_enqueue(arc);
-	arc = wlist3(cadr(pair), car(pair), expr, 0);
-	fd_enqueue(arc);
-	pairs = cdr(pairs);
-    }
-
-}
-
-void fd_consistent1(int expr, int idx1, int idx2, int flag);
-void fd_check_removed(int expr, int idx1, int idx2)
-{
-    int i;
-
-    for (i = 0; i < fd_rem_idx[idx2]; i++) {
-	fd_domain[idx2] = fd_removed[idx2][i];
-	fd_consistent1(expr, idx1, idx2, 1);
-	fd_domain[idx2] = UNBOUND;
+    if (fd_functor(expr, "all_different"))
+	return;
+    vars = fd_find_variables(expr, th);
+    while (!nullp(vars)) {
+	rest = cdr(vars);
+	while (!nullp(rest)) {
+	    fd_enqueue(wlist3(car(vars), car(rest), expr, th));
+	    fd_enqueue(wlist3(car(rest), car(vars), expr, th));
+	    rest = cdr(rest);
+	}
+	vars = cdr(vars);
     }
 }
 
-
-void fd_consistent1(int expr, int idx1, int idx2, int flag)
+static void fd_consistent(int c)
 {
-    int left, right;
-
-    left = fd_analyze(cadr(expr));
-    right = fd_analyze(caddr(expr));
-
-    if (fd_eq(expr)) {		//#=
-	if (length(left) == 1 && length(right) == 1) {
-	    if (car(left) == car(right)) {
-		if (flag == 1) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    } else {
-		if (flag == 0) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    }
-	} else if (length(left) == 2 && length(right) == 1) {
-	    if (free_variablep(cadr(expr))) {
-		return;
-	    } else if (in_interval(right, left)) {
-		if (flag == 1) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    } else {
-		if (flag == 0) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    }
-	} else if (length(left) == 1 && length(right) == 2) {
-	    if (in_interval(left, right)) {
-		if (flag == 1) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    } else {
-		if (flag == 0) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    }
-	} else if (length(left) == 2 && length(right) == 2) {
-	    return;
-
-	}
-    } else if (fd_neq(expr)) {	//#\=
-	if (length(left) == 1 && length(right) == 1) {
-	    if (!(car(left) == car(right))) {
-		if (flag == 1) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    } else {
-		fd_add_removed(idx1, fd_domain[idx1]);
-		return;
-	    }
-	} else if (length(left) == 2 && length(right) == 1) {
-	    return;
-	} else if (length(left) == 1 && length(right) == 2) {
-	    return;
-	} else if (length(left) == 2 && length(right) == 2) {
-	    return;
-	}
-    } else if (fd_smaller(expr)) {	//#<
-	if (length(left) == 1 && length(right) == 1) {
-	    if (car(left) < car(right)) {
-		if (flag == 1) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    } else {
-		if (flag == 0) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    }
-	} else if (length(left) == 2 && length(right) == 1) {
-	    if (in_smaller(right, left)) {
-		if (flag == 1) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    } else {
-		if (flag == 0) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    }
-	} else if (length(left) == 1 && length(right) == 2) {
-	    if (car(left) < cadr(right)) {
-		if (flag == 1) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    } else {
-		if (flag == 0) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    }
-	} else if (length(left) == 2 && length(right) == 2) {
-	    return;
-	}
-    } else if (fd_eqsmaller(expr)) {	//#<=
-	if (length(left) == 1 && length(right) == 1) {
-	    if (car(left) <= car(right)) {
-		if (flag == 1) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    } else {
-		if (flag == 0) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    }
-	} else if (length(left) == 2 && length(right) == 1) {
-	    if (in_eqsmaller(right, left)) {
-		if (flag == 1) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    } else {
-		if (flag == 0) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    }
-	} else if (length(left) == 1 && length(right) == 2) {
-	    if (car(left) <= cadr(right)) {
-		if (flag == 1) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    } else {
-		if (flag == 0) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    }
-	} else if (length(left) == 2 && length(right) == 2) {
-	    return;
-	}
-    } else if (fd_greater(expr)) {	//#>
-	if (length(left) == 1 && length(right) == 1) {
-	    if (car(left) > car(right)) {
-		if (flag == 1) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    } else {
-		if (flag == 0) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    }
-	} else if (length(left) == 2 && length(right) == 1) {
-	    if (in_greater(right, left)) {
-		if (flag == 1) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    } else {
-		if (flag == 0) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    }
-	} else if (length(left) == 1 && length(right) == 2) {
-	    if (car(left) > car(right)) {
-		if (flag == 1) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    } else {
-		if (flag == 0) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    }
-	} else if (length(left) == 2 && length(right) == 2) {
-	    return;
-	}
-    } else if (fd_eqgreater(expr)) {	//#>=
-	if (length(left) == 1 && length(right) == 1) {
-	    if (car(left) >= car(right)) {
-		if (flag == 1) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    } else {
-		if (flag == 0) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    }
-	} else if (length(left) == 2 && length(right) == 1) {
-	    if (in_eqgreater(right, left)) {
-		if (flag == 1) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    } else {
-		if (flag == 0) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    }
-	} else if (length(left) == 1 && length(right) == 2) {
-	    if (car(left) >= car(right)) {
-		if (flag == 1) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    } else {
-		if (flag == 0) {
-		    fd_add_removed(idx1, fd_domain[idx1]);
-		}
-		return;
-	    }
-	} else if (length(left) == 2 && length(right) == 2) {
-	    return;
-	}
-    }
-    return;
-
-}
-
-void fd_consistent(int c)
-{
-    int var1, var2, expr, idx1, idx2, len, i;
+    int expr, idx1, i;
 
     if (fd_trace) {
 	print(car(c));
@@ -1186,61 +654,62 @@ void fd_consistent(int c)
 	print(caddr(c));
 	printf("\n");
     }
-    var1 = car(c);
-    var2 = cadr(c);
     expr = caddr(c);
-    idx1 = GET_ARITY(var1);
-    idx2 = GET_ARITY(var2);
-    len = fd_len[idx1];
-    fd_rem_sw = 0;
-    for (i = 0; i <= len; i++) {
+    idx1 = GET_ARITY(car(c));
+    for (i = 0; i <= fd_len[idx1]; i++) {
 	fd_domain[idx1] = i;
-	fd_consistent1(expr, idx1, idx2, 0);
+	if (fd_satisfiable(expr) == NO)
+	    fd_add_removed(idx1, i);
     }
     fd_domain[idx1] = UNBOUND;
-    // for retest consistency for removed variable, enqueue arcs 
-    if (fd_rem_sw == 1)
-	fd_enqueue_affected_arcs(idx1);
-
-    /* in future implement
-       if(fd_rem_sw == 0)
-       fd_heuristic(expr,idx1,idx2);
-     */
 }
 
-int fd_empty()
+
+/*
+*  label
+*/
+
+/* register variable. mark=1 declared, mark=2 free */
+static void fd_register(int var, int mark, int ind, int th)
 {
-    if (fd_deque_idx == fd_enque_idx)
-	return (1);
+    int idx;
+
+    idx = fd_var_max + fd_var_free;
+    if (idx >= FD_IDXS || (mark == 1 && idx >= FD_VARS))
+	exception(SYSTEM_ERR, ind, var, th);
+    SET_ARITY(var, idx);
+    SET_VAR(var, mark);
+    fd_vars = cons(var, fd_vars);
+    fd_min[idx] = -FD_FREE;
+    fd_max[idx] = FD_FREE;
+    if (mark == 1)
+	fd_var_max++;
     else
-	return (0);
+	fd_var_free++;
 }
 
-
-void fd_propagate()
+/* find variables which are not declared */
+static void fd_find_free(int x, int ind, int th)
 {
-    int arc;
-    while (!fd_empty()) {
-	arc = fd_dequeue();
-	fd_consistent(arc);
+    while (!nullp(x) && structurep(x)) {
+	fd_find_free(car(x), ind, th);
+	x = cdr(x);
     }
+    if (!nullp(x) && !numberp(x) && !stringp(x) && compiler_variable_p(x)
+	&& GET_VAR(x) == 0)
+	fd_register(x, 2, ind, th);
 }
-
 
 static void fd_reset(void)
 {
     int i;
 
-    fd_sets = NIL;
+    fd_exprs = NIL;
     fd_var_max = 0;
-    fd_var_idx = 0;
-    fd_sel_idx = 0;
     fd_var_free = 0;
-    fd_deque_idx = 0;
     fd_enque_idx = 0;
-    for (i = 0; i < 256; i++) {
-	fd_domain[i] = -1;
-	fd_unique[i] = 0;
+    for (i = 0; i < FD_IDXS; i++) {
+	fd_domain[i] = UNBOUND;
 	fd_rem_idx[i] = 0;
     }
     while (!nullp(fd_vars)) {
@@ -1250,73 +719,170 @@ static void fd_reset(void)
     }
 }
 
+/* make the tables from fd_doms and fd_sets with the current bindings.
+ * vars is the list to be labeled. return NO if there is no solution.
+ */
+static int fd_setup(int vars, int ind, int th)
+{
+    int doms, sets, dom, range, var, idx, free, i;
+
+    fd_epoch++;
+    fd_reset();
+
+    // collect [var|Min..Max]
+    doms = NIL;
+    for (dom = fd_doms; !nullp(dom); dom = cdr(dom)) {
+	range = cdr(cdr(car(dom)));
+	var = deref(car(cdr(car(dom))), th);
+	if (integerp(var)) {
+	    if (GET_INT(var) < GET_INT(cadr(range))
+		|| GET_INT(var) > GET_INT(caddr(range)))
+		return (NO);
+	} else if (!variablep(var))
+	    return (NO);
+	else {
+	    var = variable_convert1(var);
+	    SET_VAR(var, 3);	// declared, but no index yet 
+	    fd_vars = cons(var, fd_vars);
+	    doms = wcons(wcons(var, range, th), doms, th);
+	}
+    }
+
+    // labeled variables come first
+    free = 0;
+    for (; !nullp(vars); vars = cdr(vars)) {
+	if (integerp(car(vars)))
+	    continue;
+	if (!variablep(car(vars)))
+	    exception(NOT_INT, ind, car(vars), th);
+	var = variable_convert1(car(vars));
+	if (GET_VAR(var) == 3)
+	    fd_register(var, 1, ind, th);
+	else if (GET_VAR(var) == 0)
+	    free = 1;
+    }
+    fd_label_max = fd_var_max;
+    for (dom = doms; !nullp(dom); dom = cdr(dom)) {
+	var = car(car(dom));
+	if (GET_VAR(var) == 3)
+	    fd_register(var, 1, ind, th);
+	idx = GET_ARITY(var);
+	range = cdr(car(dom));
+	if (GET_INT(cadr(range)) > fd_min[idx])
+	    fd_min[idx] = GET_INT(cadr(range));
+	if (GET_INT(caddr(range)) < fd_max[idx])
+	    fd_max[idx] = GET_INT(caddr(range));
+    }
+    // labeled free variable depends on all variables
+    if (free)
+	fd_label_max = fd_var_max;
+    for (i = 0; i < fd_var_max; i++) {
+	if (fd_min[i] > fd_max[i])
+	    return (NO);
+	fd_len[i] = fd_max[i] - fd_min[i];
+    }
+
+    for (sets = fd_sets; !nullp(sets); sets = cdr(sets))
+	fd_exprs =
+	    wlistcons(variable_convert1(deref(cdr(car(sets)), th)), fd_exprs,
+		      th);
+    for (sets = fd_exprs; !nullp(sets); sets = cdr(sets))
+	fd_find_free(cdr(car(sets)), ind, th);
+
+    /* AC-3 */
+    for (sets = fd_exprs; !nullp(sets); sets = cdr(sets))
+	fd_enqueue_arc(car(sets), th);
+    for (i = 0; i < fd_enque_idx; i++)
+	fd_consistent(fd_queue[i]);
+    fd_trace = 0;
+    return (YES);
+}
+
+static int domain_to_value(int varlist, int ind, int th)
+{
+    int var, val, idx;
+
+    if (nullp(varlist))
+	return (NIL);
+    val = car(varlist);
+    if (!integerp(val)) {
+	var = variable_convert1(val);
+	idx = GET_ARITY(var);
+	if (GET_VAR(var) == 0
+	    || (fd_domain[idx] == UNBOUND && fd_min[idx] != fd_max[idx]))
+	    exception(INSTANTIATION_ERR, ind, val, th);
+	val = makeint(fd_min[idx] +
+		      (fd_domain[idx] == UNBOUND ? 0 : fd_domain[idx]));
+    }
+    return (wlistcons(val, domain_to_value(cdr(varlist), ind, th), th));
+}
+
 int b_n_label(int arglist, int rest, int th)
 {
-    int n, ind, arg1, arg2, save1, save2, save3, res, sets;
+    int n, ind, arg1, arg2, save1, save2, save3, save4, res, epoch, i, max;
+    int domain[FD_VARS];
 
     n = length(arglist);
     ind = makeind("label", n, th);
-    save1 = wp[th];
-    save2 = sp[th];
-    save3 = ac[th];
-    if (n == 1) {
-	arg1 = car(arglist);
+    if (n != 1 && n != 2)
+	exception(ARITY_ERR, ind, arglist, th);
 
-      label:
-	fd_sets = reverse(fd_sets);
-
-	/* AC-3 */
-	sets = fd_sets;
-	while (!nullp(sets)) {
-	    fd_enqueue_arc(car(sets));
-	    sets = cdr(sets);
-	}
-	while (!fd_empty()) {
-	    int arc;
-	    arc = fd_dequeue();
-	    fd_consistent(arc);
-	}
-	fd_trace = 0;
-
-	/* generate and test */
-	fd_var_idx = 0;
-	res = fd_solve();
-
-	if (res == NO || res == COMPLETE)
-	    { fd_reset(); return (NO); }
-
-      loop:
-	unify(arg1, domain_to_value(revderef(arg1, th), th), th);
-	if (prove_all(rest, sp[th], th) == YES)
-	    return (YES);
-
-	wp[th] = save1;
-	unbind(save2, th);
-	ac[th] = save3;
-	res = next_domain();
-	if (res == NO)
-	    { fd_reset(); return (NO); }
-	if (res == COMPLETE)
-	    { fd_reset(); return (NO); }
-
-	res = fd_solve();
-
-	if (res == COMPLETE)
-	    { fd_reset(); return (NO); }
-	else if (res == YES)
-	    goto loop;
-	else if (res == NO)
-	    { fd_reset(); return (NO); }
-    } else if (n == 2) {
-	arg1 = car(arglist);
+    arg1 = deref(car(arglist), th);
+    if (!nullp(arg1) && (!listp(arg1) || length(arg1) < 0))
+	exception(NOT_LIST, ind, arg1, th);
+    fd_trace = 0;
+    if (n == 2) {
 	arg2 = cadr(arglist);
 	if (!eqlp(arg2, makeconst("trace")))
 	    exception(SYSTEM_ERR, ind, arg2, th);
-
 	fd_trace = 1;
-	goto label;
     }
 
-    exception(ARITY_ERR, ind, arglist, th);
+    save1 = wp[th];
+    save2 = sp[th];
+    save3 = ac[th];
+    if (fd_setup(arg1, ind, th) == NO) {
+	fd_trace = 0;
+	wp[th] = save1;
+	return (NO);
+    }
+    epoch = fd_epoch;
+    save4 = wp[th];
+
+    /* generate and test */
+    if (fd_var_max == 0)
+	res = fd_generate(100);
+    else if (fd_generate(2) == NO)
+	res = NO;
+    else
+	res = fd_solve(0);
+
+    while (res == YES) {
+	max = fd_var_max;
+	for (i = 0; i < max; i++)
+	    domain[i] = fd_domain[i];
+
+	unify(arg1, domain_to_value(arg1, ind, th), th);
+	res = prove_all(rest, sp[th], th);
+	if (res != NO)
+	    return (res);
+
+	wp[th] = save4;
+	unbind(save2, th);
+	ac[th] = save3;
+	if (epoch != fd_epoch) {
+	    // other label was called in rest. make the tables again
+	    wp[th] = save1;
+	    fd_setup(arg1, ind, th);
+	    epoch = fd_epoch;
+	    for (i = 0; i < max; i++)
+		fd_domain[i] = domain[i];
+	}
+	// next value of the labeled variables
+	for (i = fd_label_max; i < fd_var_max; i++)
+	    fd_domain[i] = UNBOUND;
+	res = fd_solve(fd_label_max - 1);
+    }
+    wp[th] = save1;
     return (NO);
 }

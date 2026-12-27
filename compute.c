@@ -93,10 +93,10 @@ int numeqp(int x, int y)
 	    return (1);
 	else
 	    return (0);
-    } else if (integerp(x) && floatp(y)) {
+    } else if (wide_integer_p(x) && floatp(y)) {
 	x = exact_to_inexact(x);
 	goto floatcomp;
-    } else if (floatp(x) && integerp(y)) {
+    } else if (floatp(x) && wide_integer_p(y)) {
 	y = exact_to_inexact(y);
 	goto floatcomp;
     } else
@@ -155,10 +155,10 @@ int smallerp(int x1, int x2)
 	    return (1);
 	else
 	    return (0);
-    } else if (integerp(x1) && bignump(x2))
-	return (1);
-    else if (longnump(x1) && bignump(x2))
-	return (1);
+    } else if ((integerp(x1) || longnump(x1)) && bignump(x2))
+	return (bigx_positivep(x2));
+    else if (bignump(x1) && (integerp(x2) || longnump(x2)))
+	return (bigx_negativep(x1));
     else if (longnump(x1) && longnump(x2)) {
 	if (GET_LONG(x1) < GET_LONG(x2))
 	    return (1);
@@ -184,10 +184,10 @@ int eqsmallerp(int x1, int x2)
 	    return (1);
 	else
 	    return (0);
-    } else if (integerp(x1) && bignump(x2))
-	return (1);
-    else if (longnump(x1) && bignump(x2))
-	return (1);
+    } else if ((integerp(x1) || longnump(x1)) && bignump(x2))
+	return (bigx_positivep(x2));
+    else if (bignump(x1) && (integerp(x2) || longnump(x2)))
+	return (bigx_negativep(x1));
     else if (longnump(x1) && longnump(x2)) {
 	if (GET_LONG(x1) <= GET_LONG(x2))
 	    return (1);
@@ -714,7 +714,7 @@ int long_int_remainder(int x, int y)
     n = (long long int) GET_INT(y);
     r = m % n;
 
-    return (makeint((int) r));
+    return (makelong(r));
 }
 
 //remainder of longnum and longnum

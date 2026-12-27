@@ -16,7 +16,7 @@ char *get_name(int x)
 // cppcheck-suppress resourceLeak
 void dynamic_link(int x)
 {
-    char str[256] = { "./" };
+    char str[STRSIZE + 2];
     void *hmod;
 
     int (*init_f0)(int x, tpred y);
@@ -33,9 +33,9 @@ void dynamic_link(int x)
     void (*init_declare)();
 
     if (strstr(GET_NAME(x), "/"))
-	strcpy(str, GET_NAME(x));
+	snprintf(str, sizeof(str), "%s", GET_NAME(x));
     else
-	strcat(str, GET_NAME(x));
+	snprintf(str, sizeof(str), "./%s", GET_NAME(x));
 
     hmod = dlopen(str, RTLD_LAZY);
     if (hmod == NULL) {
@@ -117,11 +117,13 @@ void dynamic_link(int x)
     init_f2(EXP_IDX, (tpred) f_exp);
     init_f2(LOG_IDX, (tpred) f_log);
     init_f2(LN_IDX, (tpred) f_ln);
-    init_f2(LIST1_IDX, (tpred) list1);
+    init_f1(LIST1_IDX, (tpred) list1);
     init_f2(RANDI_IDX, (tpred) f_randi);
     init_f2(SQRT_IDX, (tpred) f_sqrt);
     init_f2(INTEGER_IDX, (tpred) f_integer);
     init_f2(ABS_IDX, (tpred) f_abs);
+    init_f2(FLOAT_IDX, (tpred) f_float);
+    init_f2(EVAL_IDX, (tpred) eval);
     init_f2(COMPLEMENT_IDX, (tpred) f_complement);
     init_f2(UNIFY_NIL_IDX, (tpred) unify_nil);
     init_f2(COPY_WORK_IDX, (tpred) copy_work);
@@ -135,6 +137,7 @@ void dynamic_link(int x)
     init_f3(UNIFY_VAR_IDX, (tpred) unify_var);
     init_f3(UNIFY_INT_IDX, (tpred) unify_int);
     init_f3(UNIFY_FLT_IDX, (tpred) unify_flt);
+    init_f3(UNIFY_LONG_IDX, (tpred) unify_long);
     init_f3(UNIFY_BIG_IDX, (tpred) unify_big);
     init_f3(UNIFY_STR_IDX, (tpred) unify_str);
     init_f3(UNIFY_ATOM_IDX, (tpred) unify_atom);
@@ -159,6 +162,8 @@ void dynamic_link(int x)
     init_f3(ROUND_IDX, (tpred) f_round);
     init_f3(DIV_IDX, (tpred) f_div);
     init_f3(CALL_IDX, (tpred) call);
+    init_f3(TAIL_RELEASE_IDX, (tpred) tail_release);
+    init_f3(EXEC_BODY_IDX, (tpred) exec_body);
 
     //argument-1 string type
     init_f4(MAKECONST_IDX, (tpred) makeconst);

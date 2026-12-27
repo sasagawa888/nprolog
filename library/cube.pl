@@ -116,7 +116,7 @@ order1(N,N2,M,C,C1) :-
 
 
 % iteration N times of M(move). C1 is result state of cube
-power(0,M,C,C).
+power(0,M,C,C) :- !.
 power(N,M,C,C1) :-
     apply(M,C,C2),
     N1 is N-1,

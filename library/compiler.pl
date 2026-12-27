@@ -87,6 +87,8 @@ compile_file(X,o) :-
 
 % for debug not remove C code.
 compile_file1(X) :-
+    abolish(option/2),
+    assert(option(dummy,-1)),
     pass1(X),
     pass2(X),
     pass3(X),
@@ -165,8 +167,8 @@ invoke_gcc(X) :-
     atom_concat(F,'.c ',Cfile),
     atom_concat(F,'.o ',Ofile),
     atom_concat(Ofile,Cfile,Files),
-    atom_concat('gcc -O3 -flto -w -shared -fPIC -I$HOME/nprolog -o ',Files,Gen1),
-    (option(library,Opt1),atom_string(Opt,Opt1),atom_concat(Gen1,Opt,Gen) ; Gen = Gen1),
+    atom_concat('gcc -O3 -flto -w -shared -fPIC -I"${NPROLOG_HOME:-$HOME/nprolog}" -o ',Files,Gen1),
+    add_library(Gen1,Gen),
     shell(Gen),
     atom_concat('rm ',Cfile,Del),
     shell(Del).
@@ -178,9 +180,52 @@ invoke_gcc_not_remove(X) :-
     atom_concat(F,'.c ',Cfile),
     atom_concat(F,'.o ',Ofile),
     atom_concat(Ofile,Cfile,Files),
-    atom_concat('gcc -O3 -flto -w -shared -fPIC -I$HOME/nprolog -o ',Files,Gen),
+    atom_concat('gcc -O3 -flto -w -shared -fPIC -I"${NPROLOG_HOME:-$HOME/nprolog}" -o ',Files,Gen1),
+    add_library(Gen1,Gen),
     shell(Gen).
 
+% add all options of clibrary/1
+add_library(G,Gen) :-
+    findall(O,option(library,O),L),
+    add_library1(L,G,Gen).
+add_library1([],G,G).
+add_library1([O|Os],G,Gen) :-
+    atom_string(A,O),
+    atom_concat(' ',A,A1),
+    add_library1(Os,G,G1),
+    atom_concat(G1,A1,Gen).
+
+
+/*
+write as a part of C string literal. escape " \ and newline
+*/
+write_c(X) :-
+    float(X),!,
+    F =.. [scientific,15],
+    float_text(X,S,F),
+    write(S).
+write_c(X) :-
+    string(X),!,
+    atom_string(A,X),
+    atom_codes(A,L),
+    write_c1(L).
+write_c(X) :-
+    atom(X),!,
+    atom_codes(X,L),
+    write_c1(L).
+write_c(X) :-
+    write(X).
+
+write_c1([]).
+write_c1([34|L]) :- !, put(92),put(34),write_c1(L).
+write_c1([92|L]) :- !, put(92),put(92),write_c1(L).
+write_c1([10|L]) :- !, put(92),put(110),write_c1(L).
+write_c1([C|L]) :-
+    C < 128,!,
+    put(C),write_c1(L).
+write_c1([C|L]) :-
+    char_code(A,C),
+    write(A),write_c1(L).
 
 /*
 generate C code for predicate or clause.
@@ -247,19 +292,19 @@ gen_c_def1.
 gen_def(P) :-
     n_defined_predicate(P),
 	write('(deftpred)("'),
-    write(P),
+    write_c(P),
     write('",'),
     write('b_'),
     n_atom_convert(P,P1),
     write(P1),
-    write(');'),
+    write(',-1);'),
     nl,!.
 
 % generate deftinfix for user op
 gen_def(P) :-
     n_defined_userop(P),
 	write('(deftinfix)("'),
-    write(P),
+    write_c(P),
     write('",'),
     write('b_'),
     n_atom_convert(P,P1),
@@ -381,7 +426,7 @@ gen_a_pred(P) :-
 gen_a_pred1(P,[]) :-
     nl,
     write('Jerrorcomp(Jmakeint(ARITY_ERR),Jmakecomp("'),
-    write(P),
+    write_c(P),
     write('"),arglist);'),nl,
 	write('return(NO);').
 
@@ -435,12 +480,20 @@ gen_var_assign(S,E) :-
 
 % generate each clause in CPS
 gen_a_pred4([],_).
+gen_a_pred4([C],N) :-
+    !,
+    assert(optimize(last)),
+    gen_a_clause(C,N),
+    retract(optimize(last)),!.
 gen_a_pred4([C|Cs],N) :-
+    gen_a_clause(C,N),
+    gen_a_pred4(Cs,N).
+
+gen_a_clause(C,N) :-
 	n_variable_convert(C,X),
     n_generate_variable(X,V),
     gen_var(V),
-    gen_a_pred5(X,N),
-    gen_a_pred4(Cs,N).
+    gen_a_pred5(X,N),!.
 
 
 /*
@@ -455,6 +508,7 @@ if( )... head
 % clause as tail recursive
 gen_a_pred5((Head :- Body),N) :-
     tail_body(Head,Body),
+    not(nested_cut(Body)),
     Head =.. [P|Args],
     length(Args,L),
     pred_data(P,L,tail),
@@ -481,7 +535,7 @@ gen_a_pred5(P,_) :-
     functor(P,_,0),
     n_dynamic_predicate(P),
     write('Jmakepred("'),
-    write(P),
+    write_c(P),
     write(')'),nl.
 
 % predicate
@@ -491,7 +545,8 @@ gen_a_pred5(P,_) :-
     not(n_dynamic_predicate(P1)),
     write('save1 = Jget_wp(th);'),nl,
 	gen_head(P),
-    write('if(Jexec_all(rest,Jget_sp(th),th) == YES) return(YES);'),nl,
+    write('if((res=Jexec_all(rest,Jget_sp(th),th)) == YES) return(YES);'),nl,
+    gen_nfalse,
     write('Jset_ac(save3,th);'),nl,
     write('Junbind(save2,th);'),nl,
     write('Jset_wp(save1,th);'),nl.
@@ -501,7 +556,7 @@ gen_a_pred5(P,_) :-
     P =.. [P1|L],
     n_dynamic_predicate(P),
     write('Jwcons(Jmakepred("'),
-    write(P1),
+    write_c(P1),
     write('"),'),
     gen_argument(L),
     write(')').
@@ -513,7 +568,8 @@ gen_a_pred5(P,_) :-
 	n_property(P,userop),
     write('save1 = Jget_wp(th);'),nl,
 	gen_head(P),
-    write('if(Jexec_all(rest,Jget_sp(th),th) == YES) return(YES);'),nl,
+    write('if((res=Jexec_all(rest,Jget_sp(th),th)) == YES) return(YES);'),nl,
+    gen_nfalse,
     write('Jset_ac(save3,th);'),nl,
     write('Junbind(save2,th);'),nl,
     write('Jset_wp(save1,th);'),nl.
@@ -568,53 +624,61 @@ gen_body((X->Y;Z),N) :-
     write('{body = '),
     gen_a_body((X->Y;Z)),
     write(';'),nl,
-    write('if((res=Jexec_all(Jaddtail_body(rest,body,th),Jget_sp(th),th)) == YES)'),nl,
+    write('if((res=Jexec_body(body,rest,th)) == YES)'),nl,
     write('return(YES);'),nl,
+    gen_nfalse,
     write('Jset_ac(save3,th);'),nl,
     write('Junbind(save2,th);'),nl,
     write('Jset_wp(save1,th);}'),nl.
 
 % disjunction
-gen_body(((X;_);Y),N) :-
-    write('{dp['),write(N),write(']=Jget_sp(th);'),nl,
+gen_body((X;Y),N) :-
+    has_inner_cut((X;Y)),!,
+    gen_body_all((X;Y),N).
+gen_body(((X;X2);Y),N) :-
+    write('{int dp'),write(N),write('=Jget_sp(th);'),nl,
     N1 is N+1,
-    gen_body(X,N1),
-    write('Junbind(dp['),write(N),write('],th);'),nl,
+    gen_body((X;X2),N1),
+    write('Junbind(dp'),write(N),write(',th);'),nl,
     write('body = '),nl,
     gen_body1(Y,N),
     write(';'),nl,
-    write('if(Jexec_all(Jaddtail_body(rest,body,th),Jget_sp(th),th) == YES)'),nl,
+    write('if((res=Jexec_body(body,rest,th)) == YES)'),nl,
     write('return(YES);'),nl,
-    write('Junbind(dp['),write(N),write('],th);}'),nl.
+    gen_nfalse,
+    write('Junbind(dp'),write(N),write(',th);}'),nl.
 
 
 gen_body((X;(Y1;Y2)),N) :-
-    write('{dp['),write(N),write(']=Jget_sp(th);'),nl,
+    write('{int dp'),write(N),write('=Jget_sp(th);'),nl,
     write('body = '),nl,
     gen_body1(X,N),
     write(';'),nl,
-    write('if(Jexec_all(Jaddtail_body(rest,body,th),Jget_sp(th),th) == YES)'),nl,
+    write('if((res=Jexec_body(body,rest,th)) == YES)'),nl,
     write('return(YES);'),nl,
-    write('Junbind(dp['),write(N),write('],th);'),nl,
+    gen_nfalse,
+    write('Junbind(dp'),write(N),write(',th);'),nl,
     N1 is N+1,
     gen_body((Y1;Y2),N1),
-    write('Junbind(dp['),write(N),write('],th);}'),nl.
+    write('Junbind(dp'),write(N),write(',th);}'),nl.
 
 
 gen_body((X;Y),N) :-
-    write('{dp['),write(N),write(']=Jget_sp(th);'),nl,
+    write('{int dp'),write(N),write('=Jget_sp(th);'),nl,
     write('body = '),nl,
     gen_body1(X,N),
     write(';'),nl,
-    write('if(Jexec_all(Jaddtail_body(rest,body,th),Jget_sp(th),th) == YES)'),nl,
+    write('if((res=Jexec_body(body,rest,th)) == YES)'),nl,
     write('return(YES);'),nl,
-    write('Junbind(dp['),write(N),write('],th);'),nl,
+    gen_nfalse,
+    write('Junbind(dp'),write(N),write(',th);'),nl,
     write('body = '),nl,
     gen_body1(Y,N),
     write(';'),nl,
-    write('if(Jexec_all(Jaddtail_body(rest,body,th),Jget_sp(th),th) == YES)'),nl,
+    write('if((res=Jexec_body(body,rest,th)) == YES)'),nl,
     write('return(YES);'),nl,
-    write('Junbind(dp['),write(N),write('],th);}'),nl.
+    gen_nfalse,
+    write('Junbind(dp'),write(N),write(',th);}'),nl.
 
 
 % has cut
@@ -626,9 +690,10 @@ gen_body(X,N) :-
     write('{body = '),
     gen_body1(X1,N),
     write(';'),nl,
-    write('if((res=Jexec_all(body,Jget_sp(th),th)) == YES)'),nl,
+    write('if((res=Jexec_body(body,NIL,th)) == YES)'),nl,
     gen_after_body(X2,N),
     write('}'),nl,
+    gen_nfalse,
     write('Jset_ac(save3,th);'),nl,
     write('Junbind(save2,th);'),nl,
     write('Jset_wp(save1,th);'),nl.
@@ -642,9 +707,11 @@ gen_body(X,N) :-
     write('{body = '),
     gen_body1(X1,N),
     write(';'),nl,
-    write('if(Jexec_all(body,Jget_sp(th),th) == YES)'),nl,
+    write('if((res=Jexec_body(body,NIL,th)) == YES){'),nl,
     gen_body(X2,N),
+    write('return(NO);}'),nl,   % after cut. never try next clause
     write('}'),nl,
+    gen_nfalse,
     write('Jset_ac(save3,th);'),nl,
     write('Junbind(save2,th);'),nl,
     write('Jset_wp(save1,th);'),nl.
@@ -652,21 +719,39 @@ gen_body(X,N) :-
     
 % conjunction 
 gen_body(X,N) :-
+    gen_body_all(X,N).
+
+gen_body_all(X,N) :-
     write('{body = '),
     gen_body1(X,N),
     write(';'),nl,
-    write('if((res=Jexec_all(Jaddtail_body(rest,body,th),Jget_sp(th),th)) == YES)'),nl,
+    write('if((res=Jexec_body(body,rest,th)) == YES)'),nl,
     write('return(YES);'),nl,
+    gen_nfalse,
     write('Jset_ac(save3,th);'),nl,
     write('Junbind(save2,th);'),nl,
     write('Jset_wp(save1,th);}'),nl.
     
+% cut in (a->b;c) or (a;b) was executed. never try next clause
+gen_nfalse :-
+    write('if(res == NFALSE) return(NO);'),nl.
+
+% cut in disjunction or in nested conjunction e.g. foo,(a,!;b),bar
+nested_cut((X,Y)) :- !,(nested_cut(X) ; nested_cut(Y)).
+nested_cut((X;Y)) :- has_inner_cut((X;Y)),!.
+
+has_inner_cut(!).
+has_inner_cut((X,Y)) :- has_inner_cut(X) ; has_inner_cut(Y).
+has_inner_cut((X;Y)) :- has_inner_cut(X) ; has_inner_cut(Y).
+has_inner_cut((_->Y)) :- has_inner_cut(Y).
+
 gen_after_body(X,N) :-
     write('{body = '),
     gen_body1(X,N),
     write(';'),nl,
-    write('if((Jexec_all(Jaddtail_body(rest,body,th),Jget_sp(th),th)) == YES)'),nl,
+    write('if((res=Jexec_body(body,rest,th)) == YES)'),nl,
     write('return(YES);'),nl,
+    gen_nfalse,
     write('Jset_ac(save3,th);'),nl,
     write('Junbind(save2,th);'),nl,
     write('Jset_wp(save1,th);'),nl,
@@ -780,7 +865,7 @@ gen_a_body(use_module(X)) :-
     write(A),
     write(','),
     write('Jmakeconst("'),
-    write(X),
+    write_c(X),
     write('"),th)').
 
 
@@ -797,7 +882,7 @@ gen_a_body(X) :-
     functor(X,P,0),
     n_dynamic_predicate(P),
     write('Jmakepred("'),
-    write(P),
+    write_c(P),
     write('")').
 
 
@@ -806,7 +891,7 @@ gen_a_body(X) :-
     functor(X,P,0),
     n_property(P,compiled),
     write('Jmakecomp("'),
-    write(P),
+    write_c(P),
     write('")').
 
 % atom predicate in module
@@ -815,7 +900,7 @@ gen_a_body(X) :-
     n_property(P,predicate),
     n_imported_predicate(P),
     write('Jmakepred("'),
-    write(P),
+    write_c(P),
     write('")').
 
 % compound compiled predicate in module
@@ -823,7 +908,7 @@ gen_a_body(X) :-
     X =.. [P|L],
     n_property(P,compiled),
     write('Jwcons(Jmakecomp("'),
-    write(P),
+    write_c(P),
     write('"),'),
     gen_argument(L),
     write(',th)').
@@ -834,7 +919,7 @@ gen_a_body(X) :-
     n_property(P,predicate),
     n_imported_predicate(P),
     write('Jwcons(Jmakepred("'),
-    write(P),
+    write_c(P),
     write('"),'),
     gen_argument(L),
     write(',th)').
@@ -846,7 +931,7 @@ gen_a_body(X) :-
     functor(X,P,0),
     not(n_dynamic_predicate(P)),
     write('Jmakecomp("'),
-    write(P),
+    write_c(P),
     write('")').
 
 % defined predicate will become compiled predicate
@@ -855,7 +940,7 @@ gen_a_body(X) :-
     X =.. [P|L],
     not(n_dynamic_predicate(P)),
     write('Jwcons(Jmakecomp("'),
-    write(P),
+    write_c(P),
     write('"),'),
     gen_argument(L),
     write(',th)').
@@ -863,7 +948,7 @@ gen_a_body(X) :-
     n_property(X,predicate),
     X =.. [P|L],
     write('Jwcons(Jmakepred("'),
-    write(P),
+    write_c(P),
     write('"),'),
     gen_argument(L),
     write(',th)').
@@ -1006,7 +1091,7 @@ gen_a_body(X) :-
     n_property(X,compiled),
     X =.. [P|L],
     write('Jwcons(Jmakecomp("'),
-    write(P),
+    write_c(P),
     write('"),'),
     gen_argument(L),
     write(',th)').
@@ -1014,14 +1099,14 @@ gen_a_body(X) :-
     n_property(X,userop),
     functor(X,P,0),
     write('Jmakeuser("'),
-    write(P),
+    write_c(P),
     write('")').
 gen_a_body(X) :-
     n_defined_userop(X),
     not(n_imported_userop(X)),
     X =.. [P|L],
     write('Jwcons(Jmakecomp("'),
-    write(P),
+    write_c(P),
     write('"),'),
     gen_argument(L),
     write(',th)').
@@ -1029,7 +1114,7 @@ gen_a_body(X) :-
     n_property(X,userop),
     X =.. [P|L],
     write('Jwcons(Jmakeuser("'),
-    write(P),
+    write_c(P),
     write('"),'),
     gen_argument(L),
     write(',th)').
@@ -1037,7 +1122,7 @@ gen_a_body(X) :-
     atom(X),
     n_dynamic_predicate(X),
 	write('Jmakepred("'),
-    write(X),
+    write_c(X),
     write('")').
 % for FCG {} compile
 gen_a_body(',') :-
@@ -1119,6 +1204,8 @@ gen_head1([X|Xs],N) :-
 
 gen_head1([X|Xs],N) :-
     integer(X),
+    not(n_longnum(X)),
+    not(n_bignum(X)),
     write('Junify_int(arg'),
     write(N),
     write(','),
@@ -1178,21 +1265,21 @@ eval_form([]) :-
 	write('NIL').
 eval_form([X]) :-
 	write('Jmakeconst("'),
-    write(X),
+    write_c(X),
     write('")').
 eval_form(pi) :-
-	write('Jmakestrflt("3.14159265358979")').
+	write('Jmakestrflt("3.14159265358979323846")').
 eval_form(random) :-
 	write('Jrandom(th)').    
 eval_form(X) :-
 	n_bignum(X),
     write('Jmakebig("'),
-    write(X),
+    write_c(X),
     write('")').
 eval_form(X) :-
 	n_longnum(X),
     write('Jmakestrlong("'),
-    write(X),
+    write_c(X),
     write('")').
 eval_form(X) :-
 	integer(X),
@@ -1202,13 +1289,13 @@ eval_form(X) :-
 eval_form(X) :-
 	float(X),
     write('Jmakestrflt("'),
-    write(X),
+    write_c(X),
     write('")').
 eval_form(X) :-
 	atom(X),
     n_compiler_variable(X),
     n_atom_convert(X,X1),
-    write('Jderef('),
+    write('Jeval('),
     write(X1),
     write(','),
     write(th),
@@ -1216,7 +1303,7 @@ eval_form(X) :-
 eval_form(X) :-
 	atom(X),
     write('Jmakeconst("'),
-    write(X),
+    write_c(X),
     write('")').
 eval_form(X) :-
     list(X),
@@ -1268,6 +1355,12 @@ eval_form(X ^ Y) :-
     eval_form(X),
     write(','),
     eval_form(Y),
+    write(',th)').
+eval_form(X ** Y) :-
+    eval_form(X ^ Y).
+eval_form(float(X)) :-
+	write('Jfloat('),
+    eval_form(X),
     write(',th)').
 eval_form(X mod Y) :-
 	write('Jmod('),
@@ -1377,21 +1470,21 @@ gen_form([]) :-
 	write('NIL').
 gen_form([X]) :-
 	write('Jmakeconst("'),
-    write(X),
+    write_c(X),
     write('")').
 gen_form(pi) :-
-	write('Jmakestrflt("3.14159265358979")').
+	write('Jmakestrflt("3.14159265358979323846")').
 gen_form(random) :-
 	write('Jrandom(th)').    
 gen_form(X) :-
 	n_bignum(X),
     write('Jmakebig("'),
-    write(X),
+    write_c(X),
     write('")').
 gen_form(X) :-
 	n_longnum(X),
     write('Jmakestrlong("'),
-    write(X),
+    write_c(X),
     write('")').
 gen_form(X) :-
 	integer(X),
@@ -1401,7 +1494,7 @@ gen_form(X) :-
 gen_form(X) :-
 	float(X),
     write('Jmakestrflt("'),
-    write(X),
+    write_c(X),
     write('")').
 gen_form(X) :-
 	atom(X),
@@ -1411,7 +1504,7 @@ gen_form(X) :-
 gen_form(X) :-
 	atom(X),
     write('Jmakeconst("'),
-    write(X),
+    write_c(X),
     write('")').
 gen_form(X) :-
     list(X),
@@ -1462,6 +1555,12 @@ gen_form(X ^ Y) :-
     write(','),
     gen_form(Y),
     write(',th)').
+gen_form(X ** Y) :-
+    gen_form(X ^ Y).
+gen_form(float(X)) :-
+	write('Jwlist2(Jmakesys("float"),'),
+    gen_form(X),
+    write(',th)').
 gen_form(X mod Y) :-
 	write('Jwlist3(Jmakeope("mod"),'),
     gen_form(X),
@@ -1481,7 +1580,7 @@ gen_form(asin(X)) :-
     gen_form(X),
     write(',th)').
 gen_form(cos(X)) :-
-	write('Jwlist2(Jmakefun("cos),'),
+	write('Jwlist2(Jmakefun("cos"),'),
     gen_form(X),
     write(',th)').
 gen_form(acos(X)) :-
@@ -1501,7 +1600,7 @@ gen_form(exp(X)) :-
     gen_form(X),
     write(',th)').
 gen_form(log(X)) :-
-	write('Jwlist2(Jmakefun("log"),',),
+	write('Jwlist2(Jmakefun("log"),'),
     gen_form(X),
     write(',th)').
 gen_form(ln(X)) :-
@@ -1547,7 +1646,7 @@ gen_form(X \/ Y) :-
     gen_form(Y),
     write(',th)').
 gen_form(\ X) :-
-	write('Jwlist2(Jmakeope("\"),'),
+	write('Jwlist2(Jmakeope("'),put(92),put(92),write('"),'),
     gen_form(X),
     write(',th)').
 gen_form(randi(X)) :-
@@ -1588,17 +1687,15 @@ gen_a_argument(X) :-
 	n_compiler_variable(X),
     n_atom_convert(X,X1),
     write(X1).
-gen_a_argument(pi) :-
-	write('Jmakestrflt("3.14159265358979")').
 gen_a_argument(X) :-
 	n_bignum(X),
     write('Jmakebig("'),
-    write(X),
+    write_c(X),
     write('")').
 gen_a_argument(X) :-
 	n_longnum(X),
     write('Jmakestrlong("'),
-    write(X),
+    write_c(X),
     write('")').
 gen_a_argument(X) :-
 	integer(X),
@@ -1608,39 +1705,39 @@ gen_a_argument(X) :-
 gen_a_argument(X) :-
 	float(X),
     write('Jmakestrflt("'),
-    write(X),
+    write_c(X),
     write('")').
 gen_a_argument(X) :-
 	string(X),
     write('Jmakestr("'),
-    write(X),
+    write_c(X),
     write('")').
 gen_a_argument(X) :-
     n_defined_predicate(X),
     functor(X,Y,0),
     n_dynamic_predicate(Y),
     write('Jmakepred("'),
-    write(Y),
+    write_c(Y),
     write('")').
 gen_a_argument(X) :-
     n_defined_predicate(X),
     functor(X,Y,0),
     n_imported_predicate(Y),
     write('Jmakepred("'),
-    write(Y),
+    write_c(Y),
     write('")').
 gen_a_argument(X) :-
     n_defined_predicate(X),
     functor(X,Y,0),
     write('Jmakecomp("'),
-    write(Y),
+    write_c(Y),
     write('")').
 gen_a_argument(X) :-
     n_defined_predicate(X),
     X =.. [Y|Z],
     n_dynamic_predicate(Y),
     write('Jwcons(Jmakepred("'),
-    write(Y),
+    write_c(Y),
     write('"),'),
     gen_argument(Z),
     write(',th)').
@@ -1649,7 +1746,7 @@ gen_a_argument(X) :-
     X =.. [Y|Z],
     n_imported_predicate(Y),
     write('Jwcons(Jmakepred("'),
-    write(Y),
+    write_c(Y),
     write('"),'),
     gen_argument(Z),
     write(',th)').
@@ -1657,7 +1754,7 @@ gen_a_argument(X) :-
     n_defined_predicate(X),
     X =.. [Y|Z],
     write('Jwcons(Jmakecomp("'),
-    write(Y),
+    write_c(Y),
     write('"),'),
     gen_argument(Z),
     write(',th)').
@@ -1665,13 +1762,13 @@ gen_a_argument(X) :-
     n_property(X,predicate),
     functor(X,Y,0),
     write('Jmakepred("'),
-    write(Y),
+    write_c(Y),
     write('")').
 gen_a_argument(X) :-
     n_property(X,predicate),
     X =.. [Y|Z],
     write('Jwcons(Jmakepred("'),
-    write(Y),
+    write_c(Y),
     write('"),'),
     gen_argument(Z),
     write(',th)').
@@ -1722,7 +1819,7 @@ gen_a_argument(A/B) :-
     atom(A),
     integer(B),
     write('Jwlist3(Jmakefun("/"),Jmakepred("'),
-    write(A),
+    write_c(A),
     write('"),'),
     gen_a_argument(B),
     write(',th)').
@@ -1730,13 +1827,13 @@ gen_a_argument(X) :-
     n_property(X,function),
     functor(X,F,0),
     write('Jmakefun("'),
-    write(F),
+    write_c(F),
     write('")').
 gen_a_argument(X) :-
     n_property(X,function),
     X =.. [F|Z],
 	write('Jwcons(Jmakefun("'),
-    write(F),
+    write_c(F),
     write('"),'),
     gen_argument(Z),
     write(',th)').
@@ -1744,7 +1841,7 @@ gen_a_argument(X) :-
     n_defined_userop(X),
     X =.. [Y|Z],
     write('Jwcons(Jmakecomp("'),
-    write(Y),
+    write_c(Y),
     write('"),'),
     gen_argument(Z),
     write(',th)').
@@ -1752,20 +1849,20 @@ gen_a_argument(X) :-
     n_property(X,userop),
     functor(X,_,0),
     write('Jmakeuser("'),
-    write(X),
+    write_c(X),
     write('")').
 gen_a_argument(X) :-
     n_property(X,userop),
     X =.. [Y|Z],
 	write('Jwcons(Jmakeuser("'),
-    write(Y),
+    write_c(Y),
     write('"),'),
     gen_argument(Z),
     write(',th)').
 gen_a_argument(X) :-
 	atom(X),
     write('Jmakeconst("'),
-    write(X),
+    write_c(X),
     write('")').
 gen_a_argument(X) :-
 	list(X),
@@ -1874,7 +1971,7 @@ gen_dyn2(X->Y) :-
 
 
 gen_dyn2((X;Y)) :-
-    write('Jlist3(Jmakeope(";")),'),
+    write('Jlist3(Jmakeope(";"),'),
     gen_dyn2(X),
     write(','),
     gen_dyn2(Y),
@@ -1885,7 +1982,7 @@ gen_dyn2(X) :-
     n_property(X,compiled),
     X =.. [P|L],
     write('Jcons(Jmakecomp("'),
-    write(P),
+    write_c(P),
     write('"),'),
     gen_dyn2_argument(L),
     write(')').
@@ -1895,7 +1992,7 @@ gen_dyn2(X) :-
     n_property(X,predicate),
     X =.. [P|L],
     write('Jcons(Jmakepred("'),
-    write(P),
+    write_c(P),
     write('"),'),
     gen_dyn2_argument(L),
     write(')').
@@ -1904,21 +2001,21 @@ gen_dyn2(X) :-
     atom(X),
     n_property(X,compiled),
     write('Jmakecomp("'),
-    write(X),
+    write_c(X),
     write('")').
 
 gen_dyn2(X) :-
     atom(X),
     n_property(X,predicate),
     write('Jmakepred("'),
-    write(X),
+    write_c(X),
     write('")').
 
 gen_dyn2(X) :-
     atom(X),
     n_dynamic_predicate(X),
     write('Jmakepred("'),
-    write(X),
+    write_c(X),
     write('")').
 
 gen_dyn2(X) :-
@@ -1948,35 +2045,35 @@ gen_dyn2(X) :-
     n_property(X,userop),
     functor(X,P,0),
     write('Jmakeuser("'),
-    write(P),
+    write_c(P),
     write('")').
 gen_dyn2(X) :-
     n_property(X,userop),
     X =.. [P|L],
     write('Jcons(Jmakeuser("'),
-    write(P),
+    write_c(P),
     write('"),'),
     gen_dyn2_argument(L),
     write(')').
 gen_dyn2(X) :-
     n_compiler_anonymous(X),
     write('Jmakeanony("'),
-    write(X),
+    write_c(X),
     write('")').
 gen_dyn2(X) :-
     n_compiler_variable(X),
     write('Jmakevar("'),
-    write(X),
+    write_c(X),
     write('")').
 gen_dyn2(X) :-
     n_bignum(X),
     write('Jbigx_to_parmanent(Jmakebig("'),
-    write(X),
+    write_c(X),
     write('"))').
 gen_dyn2(X) :-
     n_longnum(X),
     write('Jmakestrlong("'),
-    write(X),
+    write_c(X),
     write('")').
 gen_dyn2(X) :-
     integer(X),
@@ -1986,7 +2083,7 @@ gen_dyn2(X) :-
 gen_dyn2(X) :-
     float(X),
     write('Jmakestrflt("'),
-    write(X),
+    write_c(X),
     write('")').
 gen_dyn2(X) :-
     list(X),
@@ -1994,12 +2091,12 @@ gen_dyn2(X) :-
 gen_dyn2(X) :-
     atom(X),
 	write('Jmakepred("'),
-    write(X),
+    write_c(X),
     write('")').
 gen_dyn2(X) :-
     string(X),
 	write('Jmakestr("'),
-    write(X),
+    write_c(X),
     write('")').
 gen_dyn2(X) :-
     invoke_error('illegal clause ',X).
@@ -2178,6 +2275,11 @@ tail_recursive([(Head :- Body)|Cs],T,P,H,A,N) :-
     H1 is H+1,!,
     tail_recursive(Cs,T,P,H1,A,N).
 tail_recursive([(Head :- Body)|Cs],T,P,H,A,N) :-
+    tail_body(Head,Body),
+    not(Cs = []),
+    not(n_has_cut(Body)),
+    !,fail.   % next clause may match. tail call destroys the choice point
+tail_recursive([(Head :- Body)|Cs],T,P,H,A,N) :-
     %write(user_output,Head),nl,write(user_output,Body),nl,
     independ_head(Head),
     butlast_body(Body,Body1),
@@ -2316,9 +2418,13 @@ halt_check([_|Cs],D,P,A) :-
 
 % deterministic body case. Each has cut or each is builtin or each is tail-recur 
 % G is gournd_variable
-det_body(Head,(_->_;_),_).       % a->b;c
+det_body(_,X,_) :- nested_cut(X),!,fail.
+det_body(Head,((_->X);Y),G) :- !,       % a->b;c
+    det_body(Head,X,G),
+    det_body(Head,Y,G).
+det_body(Head,(((_->X),Y);Z),G) :- !,
+    fail.
 det_body(_,(_;_),_) :- !,fail.
-det_body(_,((_;_),_),_) :- !,fail.
 det_body(_,!,_).
 det_body(_,(_,!),_).
 det_body(Head,(_,(!,Y)),G) :-
@@ -2329,8 +2435,10 @@ det_body(Head,(X,Y),G) :-
     det_builtin(X,G),
     det_body(Head,Y,G).
 det_body(Head,(X,Y),G) :-
-    X = (((_->_),_);_),
+    X = ((_->_);_),!,
+    det_body(Head,X,G),
     det_body(Head,Y,G).
+det_body(_,((_;_),_),_) :- !,fail.
 det_body(Head,(X,Y),G) :-
     det_pass1(X),
     det_body(Head,Y,G).
@@ -2366,6 +2474,16 @@ det_pass1(X) :-
 
 
 % generaly builtin is deterministic. but some cases is non deterministic.
+% nondeterministic builtin
+det_builtin(X,_) :-
+    functor(X,P,_),
+    member(P,[call,clause,retract,current_op,bagof,setof,repeat,select,catch,
+              recorded,retrieveh,current_predicate,predicate_property]),!,fail.
+det_builtin(member(X,_),_) :-
+    compound(X),!,fail.
+det_builtin(append(X,Y,_),G) :-
+    not(det_ground(X,G)),
+    not(det_ground(Y,G)),!,fail.
 det_builtin(length(X,Y),G) :-
     n_compiler_variable(X),
     not(member(X,G)),
@@ -2403,6 +2521,9 @@ det_builtin(X,_) :-
 
 
 
+det_ground(X,G) :- n_compiler_variable(X),!,member(X,G).
+det_ground(X,_) :- atomic(X).
+
 % tail recursive
 tail_body(Head,Body) :-
     last_body(Body,Last),
@@ -2426,37 +2547,86 @@ butlast_body((Body,Bs),(Body,Butlast)) :-
 /*
  a,b,c ->  if(a==YES) if(b==YES) if(c==YES) return(Jexec_all(rest,Jget_sp(th),th));
 */
-gen_det_body((X,Y)) :-
-    gen_a_det_body(X),
-    nl,
-    gen_det_body(Y).
+% after cut, never try next clause
 gen_det_body(X) :-
+    gen_det_body1(X),
+    gen_det_undo.
+
+gen_det_body1((!,Y)) :-
+    write('{'),
+    gen_det_body2(Y),
+    write('return(NO);}'),nl.
+gen_det_body1((X,Y)) :-
     gen_a_det_body(X),
     nl,
-    write('return(Jexec_all(rest,Jget_sp(th),th));'),nl,
+    gen_det_body1(Y).
+gen_det_body1(!) :-
+    gen_det_return.
+gen_det_body1(X) :-
+    optimize(last),
+    gen_a_det_body(X),
+    nl,
+    gen_det_return.
+% next clause may match
+gen_det_body1(X) :-
+    gen_a_det_body(X),
+    nl,
+    write('if((res=Jexec_all(rest,Jget_sp(th),th)) == YES) return(YES);'),nl,
+    gen_nfalse.
+
+gen_det_body2((!,Y)) :-
+    gen_det_body2(Y).
+gen_det_body2((X,Y)) :-
+    gen_a_det_body(X),
+    nl,
+    gen_det_body2(Y).
+gen_det_body2(!) :-
+    gen_det_return.
+gen_det_body2(X) :-
+    gen_a_det_body(X),
+    nl,
+    gen_det_return.
+
+gen_det_return :-
+    write('return(Jexec_all(rest,Jget_sp(th),th));'),nl.
+gen_det_undo :-
     write('Jset_ac(save3,th);'),nl,
     write('Junbind(save2,th);'),nl,
     write('Jset_wp(save1,th);'),nl.
 
-gen_tail_body((X,Y),N) :-
-    gen_a_det_body(X),
-    gen_tail_body(Y,N).
 gen_tail_body(X,N) :-
+    gen_tail_body1(X,N),
+    gen_det_undo.
+
+gen_tail_body1((!,Y),N) :-
+    write('{'),
+    gen_tail_body1(Y,N),
+    write('return(NO);}'),nl.
+gen_tail_body1((X,Y),N) :-
+    gen_a_det_body(X),
+    gen_tail_body1(Y,N).
+gen_tail_body1(X,N) :-
     X =.. [_|A],
     write('{'),nl,
     gen_tail_args(A,1),
-    %write('Jset_wp(save1,th);'),nl,
-    write('Junbind(save2,th);'),nl,
-    write('Jset_ac(save3,th);'),nl,
+    write('save2 = Jtail_release(save2,save3,th);'),nl,
+    gen_tail_keep(A,1),
+    write('save3 = Jget_ac(th);'),nl,
     write('goto loop'),write(N),write(';'),nl,
     write('}'),nl.
+
+gen_tail_keep([],_).
+gen_tail_keep([_|As],N) :-
+    write('Jcopy_work(arg'),write(N),write(',th);'),nl,
+    N1 is N+1,
+    gen_tail_keep(As,N1).
 
 gen_tail_args([],_).
 gen_tail_args([A|As],N) :-
     write('arg'),write(N),write(' = '),
-    write('Jcopy_work(Jderef('),
+    write('Jderef('),
     gen_a_argument(A),
-    write(',th),th);'),nl,
+    write(',th);'),nl,
     N1 is N+1,
     gen_tail_args(As,N1).
 
@@ -2540,9 +2710,5 @@ gen_a_det_body(X) :-
     write('if (Jcall('),
     gen_a_body(P),
     write(','),
-    gen_a_argument(A),
+    gen_argument(A),
     write(',th) == YES)').
-
-
-
-

@@ -14,6 +14,7 @@ Edlog is a simple editor for N-Prolog. Edlog is subset Edwin.
 | ------------- | ------------------------|
 | CTRL+X CTRL+S | Save file               |
 | CTRL+X CTRL+C | Quit editor with save   |
+| CTRL+X CTRL+F | Load file               |
 | CTRL+X CTRL+I | Insert file             |
 | CTRL+X CTRL+Z | Quit editor without save|
 | CTRL+X CTRL+W | Save buffer to file     |
@@ -35,18 +36,21 @@ The key bindings are Emacs like.
 | CTRL+N    | Move down                       |
 | CTRL+J    | End of line                     |
 | CTRL+D    | Delete                          |
-| CTRL+H    | Backspace                       |
+| CTRL+H    | Help                            |
 | CTRL+A    | Beginning of line               |
 | CTRL+E    | End of line                     |
 | CTRL+V    | Page down                       |
-| ESC V     | Page up                         |
-| CTRL+K    | Cut selection                   |
-| CTRL+U    | Uncut selection                 |
-| CTRL+L    | Go to line                      |
+| ESC v     | Page up                         |
+| CTRL+K    | Cut line                        |
+| CTRL+W    | Cut selection                   |
+| ESC w     | Copy selection                  |
+| CTRL+Y    | Uncut (paste)                   |
+| CTRL+L    | Redisplay screen                |
 | CTRL+S    | Search for word foward          |
 | CTRL+R    | Search for word backward        |
 | CTRL+T    | Replace word                    |
 | ESC TAB   | Complete builtin function or syntax |
+| ESC i     | Display information of builtin  |
 | ESC <     | Goto top page                   |
 | ESC >     | Goto end page                   |
 | ESC f     | Move right in word units        |

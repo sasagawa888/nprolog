@@ -10,8 +10,8 @@ typedef int (*fn4)(char*);
 typedef int (*fn5)(int , int , int, int);
 typedef char* (*fn6)(int);
 typedef double (*fn7)(int);
-typedef void (*tpred)(char*, int(*pred)(int , int));
-typedef void (*tuser)(char*, int(*user)(int , int), int weight, int spec);
+typedef void (*tpred)(char*, int(*pred)(int , int, int), int);
+typedef void (*tuser)(char*, int(*user)(int , int, int), int weight, int spec);
 
 static fn0 f0[NUM_FN0S];
 static fn1 f1[NUM_FN1S];
@@ -25,7 +25,7 @@ tpred deftpred;
 tuser deftinfix;
 tpred deftsys;
 
-static dp[10]; // disjunction pointer
+static int dp[10]; // disjunction pointer
 static int dynamic_clause;
 
 void init0(int n, tpred x){
@@ -91,7 +91,7 @@ static inline int Jdebug(void) {
 }
 
 
-static inline int Jcar(x){
+static inline int Jcar(int x){
     return f1[CAR_IDX](x);
 }
 
@@ -332,6 +332,14 @@ static inline int Jinteger(int x, int th) {
     return f2[INTEGER_IDX](x, th);
 }
 
+static inline int Jfloat(int x, int th) {
+    return f2[FLOAT_IDX](x, th);
+}
+
+static inline int Jeval(int x, int th) {
+    return f2[EVAL_IDX](f2[DEREF_IDX](x, th), th);
+}
+
 static inline int Jabs(int x, int th) {
     return f2[ABS_IDX](x, th);
 }
@@ -479,6 +487,15 @@ static inline int Jround(int x, int y, int th) {
 
 static inline int Jdiv(int x, int y, int th) {
     return f3[DIV_IDX](x, y, th);
+}
+
+// prove body of clause and rest. body may have cut in disjunction
+static inline int Jexec_body(int body, int rest, int th) {
+    return f3[EXEC_BODY_IDX](body, rest, th);
+}
+
+static inline int Jtail_release(int x, int y, int th) {
+    return f3[TAIL_RELEASE_IDX](x, y, th);
 }
 
 static inline int Jcall(int x, int y, int th) {

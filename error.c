@@ -3,6 +3,7 @@
 #include <ctype.h>
 #include <stdlib.h>
 #include <setjmp.h>
+#include <unistd.h>
 #include <stdio_ext.h>
 #include "npl.h"
 
@@ -81,7 +82,7 @@ void exception(int errnum, int ind, int arg, int th)
     case SYNTAX_ERR:
 	bindsym(makevar("%Message"), ind, th);
 	bindsym(makevar("%Context"), arg, th);
-	throw(type_tag, th);
+	throw(syntax_tag, th);
 	ESCFRED;
 	if (syntax_flag == YES) {
 	    printf("Syntax error %s ", GET_NAME(ind));
@@ -115,7 +116,7 @@ void exception(int errnum, int ind, int arg, int th)
 	break;
 
     case DIV_ZERO:
-	bindsym(makevar("%ErrorType"), makeconst("evalution_error"), th);
+	bindsym(makevar("%ErrorType"), makeconst("evaluation_error"), th);
 	bindsym(makevar("%Culprit"), makeconst("zero_divisor"), th),
 	    bindsym(makevar("%Context"), ind, th);
 	throw(evaluation_tag, th);
@@ -218,6 +219,18 @@ void exception(int errnum, int ind, int arg, int th)
 	throw(type_tag, th);
 	ESCFRED;
 	printf("Not predicate indicator ");
+	print(ind);
+	printf(" ");
+	print(arg);
+	break;
+
+    case NOT_CHAR:
+	bindsym(makevar("%TypeName"), makeconst("character"), th);
+	bindsym(makevar("%Culprit"), arg, th);
+	bindsym(makevar("%Context"), ind, th);
+	throw(type_tag, th);
+	ESCFRED;
+	printf("Not a character ");
 	print(ind);
 	printf(" ");
 	print(arg);
@@ -463,6 +476,11 @@ void exception(int errnum, int ind, int arg, int th)
 
     }
     printf("\n");
+    dialog_flag = 0;
+    module_flag = 0;
+    dynamic_flag = 0;
+    assert_flag = 0;
+    quoted_flag = 1;
     stok.ch = NUL;
     stok.flag = GO;
     stok.type = NUL;

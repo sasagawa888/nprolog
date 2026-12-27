@@ -4,34 +4,35 @@
                 remove_at/3,insert_at/4,qsort/2,permutation/2,flatten/2,min_list/2,max_list/2,same_set/2]).
 
 last([],[]).
-last([X],X).
+last([X],X) :- !.
 last([X|Xs],Y) :-
     last(Xs,Y).
 
 butlast([],[]).
-butlast([X],[]).
+butlast([X],[]) :- !.
 butlast([X|Xs],[X|Y]) :-
     butlast(Xs,Y).
 
-cons(X,[],[X]).
 cons(X,Y,[X|Y]).
 
 second([],[]).
+second([_],[]).
 second([_,X|_],X).
 
 nth(N,[],[]).
-nth(1,[X|Xs],X).
+nth(1,[X|Xs],X) :- !.
 nth(N,[X|Xs],Y) :-
     N1 is N-1,
     nth(N1,Xs,Y).
 
 nth0(N,[],[]).
-nth0(0,[X|Xs],X).
+nth0(0,[X|Xs],X) :- !.
 nth0(N,[X|Xs],Y) :-
     N1 is N-1,
     nth0(N1,Xs,Y).
 
-iota(S,S,[S]).
+iota(S,E,[]) :- S > E, !.
+iota(S,S,[S]) :- !.
 iota(S,E,[S|L]) :-
     S1 is S+1,
     iota(S1,E,L).
@@ -46,7 +47,7 @@ drop(N,[L|Ls],Y) :-
     N1 is N-1,
     drop(N1,Ls,Y).
 
-make_list(0,X,[]).
+make_list(0,X,[]) :- !.
 make_list(N,X,[X|Y]) :-
     N1 is N-1,
     make_list(N1,X,Y).
@@ -91,6 +92,8 @@ del(X, [Y|L], [Y|L1]) :-
     del(X, L, L1).
 
 flatten([],[]).
+flatten([[]|Ls],Y) :- !,
+    flatten(Ls,Y).
 flatten([L|Ls],[L|Y]) :-
     atomic(L),
     flatten(Ls,Y).
@@ -100,21 +103,15 @@ flatten([L|Ls],Z) :-
     flatten(Ls,Y2),
     append(Y1,Y2,Z).
 
-min_list([L],L).
-min_list([L|Ls],L) :-
-    min_list(Ls,X),
-    L < X.
-min_list([L|Ls],X) :-
-    min_list(Ls,X),
-    L >= X.
+min_list([L|Ls],X) :- min_list1(Ls,L,X).
+min_list1([],X,X).
+min_list1([L|Ls],M,X) :- L < M, !, min_list1(Ls,L,X).
+min_list1([_|Ls],M,X) :- min_list1(Ls,M,X).
 
-max_list([L],L).
-max_list([L|Ls],L) :-
-    max_list(Ls,X),
-    L > X.
-max_list([L|Ls],X) :-
-    max_list(Ls,X),
-    L =< X.
+max_list([L|Ls],X) :- max_list1(Ls,L,X).
+max_list1([],X,X).
+max_list1([L|Ls],M,X) :- L > M, !, max_list1(Ls,L,X).
+max_list1([_|Ls],M,X) :- max_list1(Ls,M,X).
 
 same_set(L1,L2) :-
     sort(L1,S1),

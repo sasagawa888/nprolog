@@ -4,11 +4,52 @@
 #include <string.h>
 #include "npl.h"
 
+/*
+ specifier is prefix part (FX,FY) and infix or postfix part (XFX,XFY,YFX,XF,YF)
+ e.g. FY_YFX = FY | YFX. When it has both, weight is prefix * 10000 + infix.
+ New definition replaces only the same part.
+*/
+#define PREFIX_PART (FX | FY)
+#define INFIX_PART (XFX | XFY | YFX | XF | YF)
+
+static void set_operator(int atom, int weight, int spec)
+{
+    int old_spec, prefix, infix, prefix_w, infix_w, part, ex_spec;
+
+    old_spec = GET_OPT(atom);
+    prefix = old_spec & PREFIX_PART;
+    infix = old_spec & INFIX_PART;
+    prefix_w = infix_w = 0;
+    if (prefix != 0)
+	prefix_w = (infix != 0) ? get_1st_weight(atom) : GET_CDR(atom);
+    if (infix != 0)
+	infix_w = (prefix != 0) ? get_2nd_weight(atom) : GET_CDR(atom);
+
+    part = (spec & PREFIX_PART) ? prefix : infix;
+    ex_spec = makespec(part);
+    if (spec & PREFIX_PART) {
+	prefix = spec;
+	prefix_w = weight;
+    } else {
+	infix = spec;
+	infix_w = weight;
+    }
+    if (prefix != 0 && infix != 0)
+	SET_CDR(atom, prefix_w * 10000 + infix_w);
+    else
+	SET_CDR(atom, prefix_w + infix_w);
+    SET_OPT(atom, prefix | infix);
+
+    if (part != 0)
+	op_list = listremove3(NIL, ex_spec, atom, op_list);
+    op_list = cons(list3(makeint(weight), makespec(spec), atom), op_list);
+}
+
 void
 defoperator(char *name, int (*func)(int, int, int), int weight, int spec,
 	    int opt)
 {
-    int atom, old_weight, old_spec, new_weight, new_spec, ex_spec;
+    int atom;
 
     if (opt == 0)
 	atom = makeatom(name, OPE);
@@ -19,359 +60,42 @@ defoperator(char *name, int (*func)(int, int, int), int weight, int spec,
 	if (strcmp(name, "|") == 0)
 	    virtical_flag = 1;
     }
+    if (func != NIL)
+	SET_SUBR(atom, func);
+    set_operator(atom, weight, spec);
+}
 
-    old_spec = GET_OPT(atom);
-    if (old_spec == FX ||
-	old_spec == FY ||
-	old_spec == XFX ||
-	old_spec == YFX || old_spec == XFY || old_spec == XF
-	|| old_spec == YF)
-	old_weight = GET_CDR(atom);
-    else if (spec == FX || spec == FY || spec == XF || spec == YF)
-	old_weight = get_1st_weight(atom);
-    else
-	old_weight = get_2nd_weight(atom);
+/* operators of initial state. for reset_op/0 */
+void save_operator(void)
+{
+    op_list_init = op_list;
+}
 
-    if (old_spec == NIL) {
-	if (func != NIL)
-	    SET_SUBR(atom, func);
+static int get_spec(int spec)
+{
+    static const int specs[] = { FX, FY, XFX, XFY, YFX, XF, YF };
+    int i;
 
-	SET_CDR(atom, weight);
-	SET_OPT(atom, spec);
-	weight = makeint(weight);
-	spec = makespec(spec);
-	op_list = listcons(list3(weight, spec, atom), op_list);
-	return;
-    } else {
-	new_weight = 0;
-	new_spec = NIL;
-	if (old_spec == XFX) {
-	    if (spec == FX) {
-		new_spec = FX_XFX;
-		new_weight = weight * 10000 + old_weight;
-	    } else if (spec == FY) {
-		new_spec = FY_XFX;
-		new_weight = weight * 10000 + old_weight;
-	    } else {
-		new_spec = spec;
-		new_weight = weight;
-	    }
-	} else if (old_spec == YFX) {
-	    if (spec == FX) {
-		new_spec = FX_YFX;
-		new_weight = weight * 10000 + old_weight;
-	    } else if (spec == FY) {
-		new_spec = FY_YFX;
-		new_weight = weight * 10000 + old_weight;
-	    } else {
-		new_spec = spec;
-		new_weight = weight;
-	    }
-	} else if (old_spec == XFY) {
-	    if (spec == FX) {
-		new_spec = FX_XFY;
-		new_weight = weight * 10000 + old_weight;
-	    } else if (spec == FY) {
-		new_spec = FY_XFY;
-		new_weight = weight * 10000 + old_weight;
-	    } else {
-		new_spec = spec;
-		new_weight = weight;
-	    }
-	} else if (old_spec == XF) {
-	    if (spec == FX) {
-		new_weight = weight * 10000 + old_weight;
-		new_spec = FX_XF;
-	    } else if (spec == FY) {
-		new_weight = weight * 10000 + old_weight;
-		new_spec = FY_XF;
-	    } else {
-		new_spec = spec;
-		new_weight = weight;
-	    }
-	} else if (old_spec == YF) {
-	    if (spec == FX) {
-		new_weight = weight * 10000 + old_weight;
-		new_spec = FX_YF;
-	    } else if (spec == FY) {
-		new_weight = weight * 10000 + old_weight;
-		new_spec = FY_YF;
-	    } else {
-		new_spec = spec;
-		new_weight = weight;
-	    }
-	} else if (old_spec == FX) {
-	    if (spec == XFX) {
-		new_weight = old_weight * 10000 + weight;
-		new_spec = FX_XFX;
-	    } else if (spec == YFX) {
-		new_weight = old_weight * 10000 + weight;
-		new_spec = FX_YFX;
-	    } else if (spec == XFY) {
-		new_weight = old_weight * 10000 + weight;
-		new_spec = FX_XFY;
-	    } else {
-		new_spec = spec;
-		new_weight = weight;
-	    }
-	} else if (old_spec == FY) {
-	    if (spec == XFX) {
-		new_weight = old_weight * 10000 + weight;
-		new_spec = FY_XFX;
-	    } else if (spec == YFX) {
-		new_weight = old_weight * 10000 + weight;
-		new_spec = FY_YFX;
-	    } else if (spec == XFY) {
-		new_weight = old_weight * 10000 + weight;
-		new_spec = FY_XFY;
-	    } else {
-		new_spec = spec;
-		new_weight = weight;
-	    }
-	} else if (old_spec == FX_XFX) {
-	    if (spec == FX) {
-		new_spec = FX_XFX;
-		new_weight = weight * 10000 + old_weight % 10000;
-	    } else if (spec == FY) {
-		new_spec = FY_XFX;
-		new_weight = weight * 10000 + old_weight % 10000;
-	    } else if (spec == XFX) {
-		new_spec = FX_XFX;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == YFX) {
-		new_spec = FX_YFX;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == XFY) {
-		new_spec = FX_XFY;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == XF) {
-		new_spec = FX_XF;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == YF) {
-		new_spec = FX_YF;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    }
-	} else if (old_spec == FX_YFX) {
-	    if (spec == FX) {
-		new_spec = FX_YFX;
-		new_weight = weight * 10000 + old_weight % 10000;
-	    } else if (spec == FY) {
-		new_spec = FY_YFX;
-		new_weight = weight * 10000 + old_weight % 10000;
-	    } else if (spec == XFX) {
-		new_spec = FX_XFX;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == YFX) {
-		new_spec = FX_YFX;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == XFY) {
-		new_spec = FX_XFY;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == XF) {
-		new_spec = FX_XF;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == YF) {
-		new_spec = FX_YF;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    }
-	} else if (old_spec == FX_XFY) {
-	    if (spec == FX) {
-		new_spec = FX_XFY;
-		new_weight = weight * 10000 + old_weight % 10000;
-	    } else if (spec == FY) {
-		new_spec = FY_XFY;
-		new_weight = weight * 10000 + old_weight % 10000;
-	    } else if (spec == XFX) {
-		new_spec = FX_XFX;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == YFX) {
-		new_spec = FX_YFX;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == XFY) {
-		new_spec = FX_XFY;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == XF) {
-		new_spec = FX_XF;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == YF) {
-		new_spec = FX_YF;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    }
-	} else if (old_spec == FY_XFX) {
-	    if (spec == FX) {
-		new_spec = FX_XFX;
-		new_weight = weight * 10000 + old_weight % 10000;
-	    } else if (spec == FY) {
-		new_spec = FY_XFX;
-		new_weight = weight * 10000 + old_weight % 10000;
-	    } else if (spec == XFX) {
-		new_spec = FY_XFX;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == YFX) {
-		new_spec = FY_YFX;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == XFY) {
-		new_spec = FY_XFY;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == XF) {
-		new_spec = FY_XF;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == YF) {
-		new_spec = FY_YF;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    }
-	} else if (old_spec == FY_YFX) {
-	    if (spec == FX) {
-		new_spec = FX_YFX;
-		new_weight = weight * 10000 + old_weight % 10000;
-	    } else if (spec == FY) {
-		new_spec = FY_YFX;
-		new_weight = weight * 10000 + old_weight % 10000;
-	    } else if (spec == XFX) {
-		new_spec = FY_XFX;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == YFX) {
-		new_spec = FY_YFX;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == XFY) {
-		new_spec = FY_XFY;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == XF) {
-		new_spec = FY_XF;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == YF) {
-		new_spec = FY_YF;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    }
-	} else if (old_spec == FY_XFY) {
-	    if (spec == FX) {
-		new_spec = FX_XFY;
-		new_weight = weight * 10000 + old_weight % 10000;
-	    } else if (spec == FY) {
-		new_spec = FY_XFY;
-		new_weight = weight * 10000 + old_weight % 10000;
-	    } else if (spec == XFX) {
-		new_spec = FY_XFX;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == YFX) {
-		new_spec = FY_YFX;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == XFY) {
-		new_spec = FY_XFY;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == XF) {
-		new_spec = FY_XF;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == YF) {
-		new_spec = FY_YF;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    }
-	} else if (old_spec == FX_XF) {
-	    if (spec == FX) {
-		new_spec = FX_XF;
-		new_weight = weight * 10000 + old_weight % 10000;
-	    } else if (spec == FY) {
-		new_spec = FY_XF;
-		new_weight = weight * 10000 + old_weight % 10000;
-	    } else if (spec == XFX) {
-		new_spec = FX_XFX;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == YFX) {
-		new_spec = FX_YFX;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == XFY) {
-		new_spec = FX_XFY;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == XF) {
-		new_spec = FX_XF;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == YF) {
-		new_spec = FX_YF;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    }
-	} else if (old_spec == FX_YF) {
-	    if (spec == FX) {
-		new_spec = FX_YF;
-		new_weight = weight * 10000 + old_weight % 10000;
-	    } else if (spec == FY) {
-		new_spec = FY_YF;
-		new_weight = weight * 10000 + old_weight % 10000;
-	    } else if (spec == XFX) {
-		new_spec = FX_XFX;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == YFX) {
-		new_spec = FX_YFX;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == XFY) {
-		new_spec = FX_XFY;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == XF) {
-		new_spec = FX_XF;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == YF) {
-		new_spec = FX_YF;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    }
-	} else if (old_spec == FY_XF) {
-	    if (spec == FX) {
-		new_spec = FX_XF;
-		new_weight = weight * 10000 + old_weight % 10000;
-	    } else if (spec == FY) {
-		new_spec = FY_XF;
-		new_weight = weight * 10000 + old_weight % 10000;
-	    } else if (spec == XFX) {
-		new_spec = FY_XFX;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == YFX) {
-		new_spec = FY_YFX;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == XFY) {
-		new_spec = FY_XFY;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == XF) {
-		new_spec = FY_XF;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == YF) {
-		new_spec = FX_YF;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    }
-	} else if (old_spec == FY_YF) {
-	    if (spec == FX) {
-		new_spec = FX_YF;
-		new_weight = weight * 10000 + old_weight % 10000;
-	    } else if (spec == FY) {
-		new_spec = FY_YF;
-		new_weight = weight * 10000 + old_weight % 10000;
-	    } else if (spec == XFX) {
-		new_spec = FY_XFX;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == YFX) {
-		new_spec = FY_YFX;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == XFY) {
-		new_spec = FY_XFY;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == XF) {
-		new_spec = FY_XF;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    } else if (spec == YF) {
-		new_spec = FY_YF;
-		new_weight = (old_weight / 10000) * 10000 + weight;
-	    }
-	}
+    for (i = 0; i < 7; i++)
+	if (makespec(specs[i]) == spec)
+	    return (specs[i]);
+    return (NIL);
+}
 
-	if (func != NIL)
-	    SET_SUBR(atom, func);
-	SET_CDR(atom, new_weight);
-	SET_OPT(atom, new_spec);
+void reset_operator(void)
+{
+    int ls, op;
 
-	ex_spec = makeexspec(old_spec, spec);
-	weight = makeint(weight);
-	spec = makespec(spec);
-	op_list = listremove3(NIL, ex_spec, atom, op_list);
-	op_list = cons(list3(weight, spec, atom), op_list);
-	return;
+    for (ls = op_list; !nullp(ls); ls = cdr(ls)) {
+	op = caddr(car(ls));
+	SET_OPT(op, NIL);
+	SET_CDR(op, NIL);
     }
+    op_list = NIL;
+    virtical_flag = 0;
+    for (ls = reverse(op_list_init); !nullp(ls); ls = cdr(ls))
+	set_operator(caddr(car(ls)), GET_INT(car(car(ls))),
+		     get_spec(cadr(car(ls))));
 }
 
 int op_arity(int x)
@@ -504,13 +228,36 @@ void init_operator(void)
 
 
 //function
+/* is function of operator for arithmetic? n is number of arguments
+ e.g. (1:-2) and (1,2) are not number
+*/
+static int arithmeticp(int (*func)(int, int, int), int n)
+{
+    static int (*const funcs[])(int, int, int) = {
+	f_mult, f_expt, f_divide, f_div, f_mod, f_leftshift, f_rightshift,
+	f_logicaland, f_logicalor, f_xor
+    };
+    int i;
+
+    if (func == f_plus || func == f_minus)
+	return (n == 1 || n == 2);
+    if (n == 1)
+	return (func == (int (*)(int, int, int)) f_complement);
+    if (n != 2)
+	return (0);
+    for (i = 0; i < sizeof(funcs) / sizeof(funcs[0]); i++)
+	if (func == funcs[i])
+	    return (1);
+    return (0);
+}
+
 int eval(int x, int th)
 {
     int function, arg1, arg2;
     int result[3] = { 0 };
 
     if (nullp(x))
-	return (NIL);
+	exception(NOT_NUM, eval_context, x, th);
     else if (integerp(x))
 	return (x);
     else if (floatp(x))
@@ -524,7 +271,7 @@ int eval(int x, int th)
 	res = deref(x, th);
 	if (wide_variable_p(res))
 	    exception(INSTANTIATION_ERR, eval_context, x, th);
-	return (res);
+	return (eval(res, th));
     } else if (!structurep(x)) {
 	if (eqp(x, makefunc("pi")))
 	    return (makeflt(3.14159265358979323846));
@@ -623,7 +370,8 @@ int eval(int x, int th)
 	evalterm(x, result, th);
 	arg1 = result[1];
 	return (f_randi(arg1, th));
-    } else if (structurep(x) && operatorp(car(x))) {
+    } else if (structurep(x) && operatorp(car(x))
+	       && arithmeticp(GET_SUBR(car(x)), length(x) - 1)) {
 	evalterm(x, result, th);
 	function = result[0];
 	arg1 = result[1];
@@ -639,7 +387,10 @@ void evalterm(int x, int result[3], int th)
 
     result[0] = car(x);
     result[1] = eval(deref(cadr(x), th), th);
-    result[2] = eval(deref(caddr(x), th), th);
+    if (nullp(cddr(x)))
+	result[2] = NIL;	// 1 argument
+    else
+	result[2] = eval(deref(caddr(x), th), th);
     return;
 }
 
@@ -702,6 +453,11 @@ int f_div(int x, int y, int th)
     if (zerop(y))
 	exception(DIV_ZERO, eval_context, NIL, th);
 
+    if (!wide_integer_p(x))
+	exception(NOT_INT, eval_context, x, th);
+    if (!wide_integer_p(y))
+	exception(NOT_INT, eval_context, y, th);
+
     q = quotient(x, y, th);
     return (q);
 }
@@ -721,14 +477,10 @@ int f_mod(int x, int y, int th)
     if (!wide_integer_p(y))
 	exception(NOT_INT, eval_context, y, th);
 
-    if ((positivep(x) && positivep(y)) || (negativep(x) && negativep(y)))
-	res = s_remainder(x, y, th);
-    else if ((positivep(x) && negativep(y)))
-	res = s_remainder(x, y, th);
-    else if (negativep(x) && positivep(y))
-	res = mult(makeint(-1), plus(y, s_remainder(x, y, th), th), th);
-    else
-	res = s_remainder(x, y, th);
+    // sign of result is same as y. e.g. -7 mod 3 = 2, 7 mod -3 = -2
+    res = s_remainder(x, y, th);
+    if (!zerop(res) && negativep(res) != negativep(y))
+	res = plus(res, y, th);
     return (res);
 }
 
@@ -757,7 +509,7 @@ int f_expt(int x, int y, int th)
 	&& (integerp(y) && GET_INT(y) > 0))
 	return (expt(x, GET_INT(y), th));
 
-    if ((integerp(x) || floatp(x)) && (integerp(y) || floatp(y))) {
+    if (floatp(x) || floatp(y) || (integerp(x) && integerp(y))) {
 
 	x = exact_to_inexact(x);
 	y = exact_to_inexact(y);
@@ -891,7 +643,7 @@ int f_round(int x, int y, int th)
 	for (i = 0; i < n; i++) {
 	    dx = dx * 10;
 	}
-	dx = floor(dx);
+	dx = round(dx);
 	for (i = 0; i < n; i++) {
 	    dx = dx / 10;
 	}
@@ -900,101 +652,78 @@ int f_round(int x, int y, int th)
 	return (x);
 }
 
+// logical functions are for integer that can be stored in 64bit
+static long long int get_int64(int x, int th)
+{
+    if (wide_variable_p(x))
+	exception(INSTANTIATION_ERR, eval_context, x, th);
+    if (integerp(x))
+	return (GET_INT(x));
+    if (longnump(x))
+	return (GET_LONG(x));
+    exception(NOT_INT, eval_context, x, th);
+    return (0);
+}
+
+// ISO: x << y is x * 2^y, x >> y is floor(x / 2^y)
 int f_leftshift(int x, int y, int th)
 {
+    long long int n;
 
     if (wide_variable_p(x))
 	exception(INSTANTIATION_ERR, eval_context, x, th);
-    if (wide_variable_p(y))
-	exception(INSTANTIATION_ERR, eval_context, y, th);
-    if (!integerp(x))
+    if (!wide_integer_p(x))
 	exception(NOT_INT, eval_context, x, th);
-    if (!integerp(y))
-	exception(NOT_INT, eval_context, y, th);
-
-    x = GET_INT(x);
-    y = GET_INT(y);
-    return (makeint(x << y));
+    n = get_int64(y, th);
+    if (n < 0)
+	return (f_rightshift(x, makelong(-n), th));
+    if (n >= SMALL_INT_MAX)
+	exception(RESOURCE_ERR, eval_context, y, th);
+    return (mult(x, expt(makeint(2), (int) n, th), th));
 }
 
 int f_rightshift(int x, int y, int th)
 {
+    long long int n;
+    int d;
 
     if (wide_variable_p(x))
 	exception(INSTANTIATION_ERR, eval_context, x, th);
-    if (wide_variable_p(y))
-	exception(INSTANTIATION_ERR, eval_context, y, th);
-    if (!integerp(x))
+    if (!wide_integer_p(x))
 	exception(NOT_INT, eval_context, x, th);
-    if (!integerp(y))
-	exception(NOT_INT, eval_context, y, th);
+    n = get_int64(y, th);
+    if (n < 0)
+	return (f_leftshift(x, makelong(-n), th));
+    if (!bignump(x)) {
+	long long int m = get_int64(x, th);
 
-    x = GET_INT(x);
-    y = GET_INT(y);
-    return (makeint(x >> y));
+	return (makelong(m >> (n > 63 ? 63 : n)));
+    }
+    if (n >= SMALL_INT_MAX)
+	exception(RESOURCE_ERR, eval_context, y, th);
+    d = expt(makeint(2), (int) n, th);
+    return (quotient(minus(x, f_mod(x, d, th), th), d, th));
 }
 
 int f_logicaland(int x, int y, int th)
 {
-
-    if (wide_variable_p(x))
-	exception(INSTANTIATION_ERR, eval_context, x, th);
-    if (wide_variable_p(y))
-	exception(INSTANTIATION_ERR, eval_context, y, th);
-    if (!integerp(x))
-	exception(NOT_INT, eval_context, x, th);
-    if (!integerp(y))
-	exception(NOT_INT, eval_context, y, th);
-
-    x = GET_INT(x);
-    y = GET_INT(y);
-    return (makeint(x & y));
+    return (makelong(get_int64(x, th) & get_int64(y, th)));
 }
 
 int f_logicalor(int x, int y, int th)
 {
-
-    if (wide_variable_p(x))
-	exception(INSTANTIATION_ERR, eval_context, x, th);
-    if (wide_variable_p(y))
-	exception(INSTANTIATION_ERR, eval_context, y, th);
-    if (!integerp(x))
-	exception(NOT_INT, eval_context, x, th);
-    if (!integerp(y))
-	exception(NOT_INT, eval_context, y, th);
-
-    x = GET_INT(x);
-    y = GET_INT(y);
-    return (makeint(x | y));
+    return (makelong(get_int64(x, th) | get_int64(y, th)));
 }
 
 int f_complement(int x, int y, int th)
 {
-
-    if (wide_variable_p(x))
-	exception(INSTANTIATION_ERR, eval_context, x, th);
-    if (!integerp(x))
-	exception(NOT_INT, eval_context, x, th);
-
-    x = GET_INT(x);
-    return (makeint(~x));
+    return (makelong(~get_int64(x, th)));
 }
 
 
 int f_xor(int x, int y, int th)
 {
-
-    if (wide_variable_p(x))
-	exception(INSTANTIATION_ERR, eval_context, x, th);
-    if (wide_variable_p(y))
-	exception(INSTANTIATION_ERR, eval_context, y, th);
-    if (!integerp(x))
-	exception(NOT_INT, eval_context, x, th);
-    if (!integerp(y)) {
-	exception(NOT_INT, eval_context, y, th);
-    }
-
-    return (makeint(get_int(x) ^ get_int(y)));
+    return (makelong(get_int64(x, th) ^ get_int64(y, th)));
 }
 
 
@@ -1048,7 +777,7 @@ int f_cos(int x, int th)
 int f_acos(int x, int th)
 {
     if (wide_variable_p(x))
-	exception(INSTANTIATION_ERR, makeind("asoc", 1, th), x, th);
+	exception(INSTANTIATION_ERR, makeind("acos", 1, th), x, th);
     if (!numberp(x))
 	exception(NOT_NUM, makeind("acos", 1, th), x, th);
 
@@ -1123,14 +852,15 @@ int f_integer(int x, int th)
 
 
     if (floatp(x)) {
+	char str[400];
+
 	flt = GET_FLT(x);
-	if (flt < 999999999 && flt > -999999999)
-	    return (makeint((int) flt));
-	else if (flt < 999999999999999999 && flt > -999999999999999999)
-	    return (makelong((long) flt));
-	else {
+	if (isnan(flt) || isinf(flt))
 	    return (ERROBJ);
-	}
+	if (fabs(flt) < 1.0e18)
+	    return (makelong((long long int) flt));
+	sprintf(str, "%.0f", flt);	// more than 18 digits
+	return (makebigx(str));
     }
 
     return (x);
@@ -1144,10 +874,7 @@ int f_float(int x, int th)
 	exception(NOT_NUM, makeind("float", 1, th), x, th);
     }
 
-    if (integerp(x))
-	return (makeflt((double) GET_INT(x)));
-    else
-	return (x);
+    return (exact_to_inexact(x));
 }
 
 
@@ -1159,7 +886,9 @@ int f_randi(int x, int th)
 	exception(NOT_INT, makeind("randi", 1, th), x, th);
 
     x = GET_INT(x);
-    return (makeint(rand() & x));
+    if (x < 0)
+	exception(LESS_THAN_ZERO, makeind("randi", 1, th), makeint(x), th);
+    return (makeint(rand() % (x + 1)));	// 0 =< n =< x
 }
 
 int f_random(int th)
