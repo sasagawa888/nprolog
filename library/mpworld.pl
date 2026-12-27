@@ -19,7 +19,7 @@ with(w1,with(w2,with(w3,fly(canary))). -> yes
 
 */
 
-:- module(mpworld,[with/2]).
+:- module(mpworld,[with/2,deny/1]).
 
 with(W,assertz(X)) :-
     mp_add_world(X,W,Y),
@@ -28,13 +28,13 @@ with(W,deny(X)) :-
     mp_add_world(X,W,Y),
     assertz(deny(Y)).
 
-with(W,with(X,Y)) :-
+with(W,with(X,Y)) :- !,
     mp_with1(with(X,Y),[W]).
 with(W,X) :-
     mp_add_world(X,W,X1),!,
     mp_call_with(X1,[W]).
 
-mp_with1(with(W,X),L) :-
+mp_with1(with(W,X),L) :- !,
     mp_with1(X,[W|L]).
 mp_with1(X,[L|L1]) :-
     mp_add_world(X,L,X1),!,
@@ -58,12 +58,12 @@ mp_add_world((H :- B),W,(H1 :- B1)) :-
 
 % if 1st argument is conjunction add world to each predicate.
 mp_add_world((B1,B2),W,(C1,C2)) :-
-    mp_add_world1(B1,W,C1),
+    mp_add_world(B1,W,C1),
     mp_add_world(B2,W,C2).
 
 % if 1st argument is disjunction add world to each predicate.
 mp_add_world((B1;B2),W,(C1;C2)) :-
-    mp_add_world1(B1,W,C2),
+    mp_add_world(B1,W,C1),
     mp_add_world(B2,W,C2).
 
 % base of conjunction or disjunction. 
@@ -105,9 +105,9 @@ mp_call_with(X,L) :-
 % if X ls user_defined predicate and the 1st argument is member of world and deny, fail.
 mp_call_with(X,L) :-
     predicate_property(X,dynamic),
-    X =.. [H,_|[A]],
-    X1 =.. [H,W|[A]],
-    X2 =.. [deny,X1],
+    X =.. [H,_|A],
+    X1 =.. [H,W|A],
+    X2 = deny(X1),
     clause(X2,true),
     member(W,L),!,
     fail.
@@ -115,8 +115,8 @@ mp_call_with(X,L) :-
 % if X ls user_defined predicate and the 1st argument is member of world and X not has clause, call X.
 mp_call_with(X,L) :-
     predicate_property(X,dynamic),
-    X =.. [H,W|[A]],
-    X1 =.. [H,W1|[A]],
+    X =.. [H,W|A],
+    X1 =.. [H,W1|A],
     mp_inner_world(W,L,L1),
     clause(X1,true),
     member(W1,L1).
@@ -125,8 +125,8 @@ mp_call_with(X,L) :-
 % if X ls user_defined predicate and the 1st argument is member of world and X is clause, call clause.
 mp_call_with(X,L) :-
     predicate_property(X,dynamic),
-    X =.. [H,W|[A]],
-    X1 =.. [H,W1|[A]],
+    X =.. [H,W|A],
+    X1 =.. [H,W1|A],
     mp_inner_world(W,L,L1),
     clause(X1,Y),
     Y \= true,

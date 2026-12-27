@@ -231,9 +231,24 @@ int makeint(int num)
 	return (num);
 }
 
+/*
+* canonical form of integer (each value has only one representation)
+*   |n| < 10^9   small integer
+*   |n| < 10^18  LONGN
+*   other        BIGX
+*/
 int makelong(long long int lngnum)
 {
     int addr;
+
+    if (lngnum < SMALL_INT_MAX && lngnum > SMALL_INT_MIN)
+	return (makeint((int) lngnum));
+    if (lngnum >= LONG_INT_MAX || lngnum <= -LONG_INT_MAX) {
+	char str[32];
+
+	sprintf(str, "%lld", lngnum);
+	return (makebigx(str));
+    }
 
     addr = freshcell();
     SET_TAG(addr, LONGN);
@@ -334,59 +349,6 @@ int makespec(int spec)
 /*
 make exclusicve spec atom
 */
-int makeexspec(int old_spec, int spec)
-{
-    if (old_spec == FX_XFX) {
-	if (spec == FY)
-	    return (makeconst("fx"));
-	else if (spec == XFY || spec == YFX)
-	    return (makeconst("xfx"));
-    } else if (old_spec == FY_XFX) {
-	if (spec == FX)
-	    return (makeconst("fy"));
-	else if (spec == XFY || spec == YFX)
-	    return (makeconst("xfx"));
-    } else if (old_spec == FY_XFY) {
-	if (spec == FX)
-	    return (makeconst("fY"));
-	else if (spec == XFX || spec == YFX)
-	    return (makeconst("xfy"));
-    } else if (old_spec == FY_YFX) {
-	if (spec == FX)
-	    return (makeconst("fy"));
-	else if (spec == XFX || spec == XFY)
-	    return (makeconst("xfx"));
-    } else if (old_spec == FY_YFX) {
-	if (spec == FX)
-	    return (makeconst("fY"));
-	else if (spec == XFX || spec == XFY)
-	    return (makeconst("xfx"));
-    } else if (old_spec == FY_XF) {
-	if (spec == FX)
-	    return (makeconst("fy"));
-	else if (spec == YF)
-	    return (makeconst("xf"));
-    } else if (old_spec == FX_YF) {
-	if (spec == FY)
-	    return (makeconst("fx"));
-	else if (spec == XF || spec == XFX || spec == YFX || spec == XFY)
-	    return (makeconst("yf"));
-    } else if (old_spec == FY_XF) {
-	if (spec == FX)
-	    return (makeconst("fy"));
-	else if (spec == YF || spec == XFX || spec == YFX || spec == XFY)
-	    return (makeconst("xf"));
-    } else if (old_spec == FY_YF) {
-	if (spec == FX)
-	    return (makeconst("fy"));
-	else if (spec == XF || spec == XFX || spec == YFX || spec == XFY)
-	    return (makeconst("yf"));
-    } else
-	return (NIL);
-
-    return (NIL);
-}
-
 int makeind(char *pred, int arity, int th)
 {
     return (wlist3(SLASH, makeconst(pred), makeint(arity), th));
@@ -583,7 +545,7 @@ int makestrflt(char *str)
 
 int makestrlong(char *str)
 {
-    return (makelong(atol(str)));
+    return (makebigx(str));
 }
 
 void debug(void)

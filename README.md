@@ -57,7 +57,7 @@ If your modifications are successful, we encourage you to publish a branch so th
 
 When loading files, N-Prolog automatically resolves file paths based on the following rules:
 
-1. **Relative paths** (starting with `./` or `../`) are used directly. If no extension is present, `.pl` is appended.
+1. **Absolute paths** (starting with `/`) and **relative paths** (starting with `./` or `../`) are used directly. If no extension is present, `.pl` is appended.
 2. If the environment variable `NPROLOG_HOME` is set, files are loaded from that directory.
 3. If `NPROLOG_HOME` is not set but `HOME` is, files are loaded from `$HOME/nprolog/`.
 4. Otherwise, the given name is used as-is. If it lacks an extension, `.pl` is appended.

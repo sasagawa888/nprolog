@@ -142,17 +142,20 @@ map_val([F|Fs],X,Y) :-
 map_set(F,X,S) :-
     map_set1(F,X,S1),
     sort(S1,S).
-map_set1([],_,[]).
-map_set1([Y:X|Fs],[X|Xs],[Y|S]) :-
-    map_set1(Fs,Xs,S).
-map_set1([F|Fs],[X|Xs],S) :-
-    map_set1(Fs,Xs,S).
+map_set1(_,[],[]).
+map_set1(F,[X|Xs],[Y|S]) :-
+    map_val(F,X,Y),!,
+    map_set1(F,Xs,S).
+map_set1(F,[_|Xs],S) :-
+    map_set1(F,Xs,S).
 
-map_prod([],[],[]) :- !.
-map_prod([Y1:X1|Fs],[Y2:X2|Gs],[Y1:Y2|S]) :-
-    map_prod(Fs,Gs,S).
-map_prod([F|Fs],[G|Gs],S) :-
-    map_prod(Fs,Gs,S).
+% composition. F*G = [Z:X] where Y=G(X), Z=F(Y)
+map_prod(_,[],[]).
+map_prod(F,[Y:X|Gs],[Z:X|S]) :-
+    map_val(F,Y,Z),!,
+    map_prod(F,Gs,S).
+map_prod(F,[_|Gs],S) :-
+    map_prod(F,Gs,S).
 
 list_map(X,Y) :- 
     list_map1(X,1,Y).
@@ -180,8 +183,8 @@ surjection(F,S,T) :-
 % injection([a:1,b:2,c:3],[1,2,3],_). yes
 % injection([a:1,a:2,c:3],[1,2,3],_). no(false)
 injection(F,S,_) :-
-    forall(math_select2(S,[X,Y]),
-           (mapval(F,X,X1),mapval(F,Y,Y1),X1 \== Y1)).
+    forall(select2(S,[X,Y]),
+           (map_val(F,X,X1),map_val(F,Y,Y1),X1 \== Y1)).
 
 
 
@@ -210,7 +213,7 @@ perm_div(X,Y,Z) :-
 
 perm_ident(N,X) :-
     perm_ident1(1,N,X).
-perm_ident1(N,N,[N]).
+perm_ident1(N,N,[N]) :- !.
 perm_ident1(M,N,[M|X]) :-
     M1 is M+1,
     perm_ident1(M1,N,X).
@@ -247,7 +250,7 @@ perm_odd(X,Y) :-
     permutation(X,Y),
     perm_sign(Y,-1).
 
-perm_expt(X,0,E) :-
+perm_expt(X,0,E) :- !,
     length(X,N),
     perm_ident(N,E).
 perm_expt(X,N,Y) :-

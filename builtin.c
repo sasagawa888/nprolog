@@ -31,10 +31,12 @@ void init_builtin(void)
     definfix("\\==", b_n_notequalp, 700, XFX);
     definfix("\\=", b_n_notunify, 700, XFX);
     definfix("=..", b_n_univ, 700, XFX);
-    definfix("->", b_ifthen, 900, XFY);
+    definfix("->", b_ifthen, 1050, XFY);
     definfix("not", b_not, 850, FY);
 
     defbuiltin("!", b_n_cut, 0);
+    defbuiltin("%cut", b_cut_to, 1);
+    defbuiltin("%catch_exit", b_catch_exit, 1);
     defbuiltin("%ask", b_n_ask, -1);
     defbuiltin("abolish", b_abolish, 1);
     defbuiltin("abort", b_abort, 0);
@@ -348,158 +350,79 @@ void init_builtin(void)
 /* for compiled code runtime routin exec_all, exec*/
 int exec_all(int goals, int bindings, int th)
 {
-    compiled_flag = 1;
+    int res;
 
-
-    if (IS_NIL(goals))
-	return (YES);
-    // ((D1;D2),Xs) 
-    else if (structurep(goals) && car(goals) == AND
-	     && structurep(cadr(goals)) && car(cadr(goals)) == OR) {
-	if (exec_all(cadr(cadr(goals)), bindings, th) == YES)
-	    if (exec_all(caddr(goals), sp[th], th) == YES)
-		return (YES);
-	unbind(bindings, th);
-	if (exec_all(caddr(cadr(goals)), bindings, th) == YES)
-	    if (exec_all(caddr(goals), sp[th], th) == YES)
-		return (YES);
-	unbind(bindings, th);
-	return (NO);
-    }
-    // (D1,D2)
-    else if (structurep(goals) && car(goals) == OR) {
-	if (exec_all(cadr(goals), bindings, th) == YES)
-	    return (YES);
-	unbind(bindings, th);
-	if (exec_all(caddr(goals), bindings, th) == YES)
-	    return (YES);
-	unbind(bindings, th);
-	return (NO);
-    }
-    // ((D1,D2),Xs) 
-    else if (structurep(goals) && car(goals) == AND
-	     && car(cadr(goals)) == AND) {
-	if (exec_all(cadr(goals), bindings, th) == YES)
-	    return (exec_all(caddr(goals), bindings, th));
-	else
-	    return (NO);
-    }
-    // predicate P 
-    else if ((structurep(goals) && car(goals) != AND) || atomp(goals))
-	return (exec(goals, bindings, NIL, th));
-    // (P1,P2,...)
-    else {
-	return (exec(cadr(goals), bindings, caddr(goals), th));
-    }
-
-    return (NO);
+    // rest goals of compiled code is same as goals of interpreter
+    res = prove_all(goals, bindings, th);
+    if (res != YES && cut_pending[th] != 0)
+	return (NFALSE);	// never try next clause
+    return (res);
 }
 
 int exec(int goal, int bindings, int rest, int th)
 {
-    int res;
-
-    proof[th]++;
-    goal = deref(goal, th);
-
-    if (IS_NIL(goal)) {
-	return (exec_all(rest, bindings, th));
-    } else if (builtinp(goal) || compiledp(goal)) {
-	if (atomp(goal)) {
-	    if ((res = (GET_SUBR(goal)) (NIL, rest, th)) == YES)
-		return (YES);
-
-	    return (res);
-	} else {
-	    if ((res = (GET_SUBR(car(goal))) (cdr(goal), rest, th)) == YES)
-		return (YES);
-
-	    return (res);
-	}
-    } else if (predicatep(goal) || user_operation_p(goal)) {
-	compiled_flag = 0;
-	res = prove(goal, sp[th], NIL, th);
-	compiled_flag = 1;
-	if (res == YES)
-	    return (exec_all(rest, sp[th], th));
-	else
-	    return (res);
-    }
-
-    return (NO);
+    return (prove(goal, bindings, rest, th));
 }
 
 
 int b_length(int arglist, int rest, int th)
 {
-    int n, ind, arg1, arg2, i, ls, res, save1, save2;
-    int list_length, properp, improper_last_not_var, improper_last_var;
-    save2 = sp[th];
+    int n, ind, arg1, arg2, i, j, k, ls, tail, save1, save2, save3;
+
     n = length(arglist);
     ind = makeind("length", n, th);
     if (n == 2) {
 	arg1 = car(arglist);
 	arg2 = cadr(arglist);
 
-	// pre check
-	properp = 0;
-	improper_last_not_var = 0;
-	improper_last_var = 0;
-	if (listp(arg1)) {
-	    list_length = length(arg1);
-	    if (list_length != -1 && list_length != -2)
-		properp = 1;
-	    else if (list_length == -1)
-		improper_last_not_var = 1;
-	    else if (list_length == -2)
-		improper_last_var = 1;
+	// count elements. tail is rest of list
+	i = 0;
+	tail = arg1;
+	while (!nullp(tail) && listp(tail)) {
+	    tail = deref1(cdr(tail), th);
+	    i++;
 	}
-
-	if (!listp(arg1) && !wide_variable_p(arg1))
+	if (!nullp(tail) && !wide_variable_p(tail))
 	    exception(NOT_LIST, ind, arg1, th);
-	if (listp(arg1) && improper_last_not_var)
-	    exception(NOT_LIST, ind, arg1, th);
-	if (integerp(arg2) && GET_INT(arg2) < 0)
-	    exception(LESS_THAN_ZERO, ind, arg2, th);
 	if (!wide_variable_p(arg2) && !integerp(arg2))
 	    exception(NOT_INT, ind, arg2, th);
-	if (variablep(arg1) && variablep(arg2) && eqp(arg1, arg2))
+	if (integerp(arg2) && GET_INT(arg2) < 0)
+	    exception(LESS_THAN_ZERO, ind, arg2, th);
+	if (variablep(tail) && variablep(arg2) && eqp(tail, arg2))
 	    exception(INSTANTIATION_ERR, ind, arglist, th);
 
-	save1 = wp[th];
-	if (listp(arg1) && properp) {
-	    if (unify(arg2, makeint(length(arg1)), th) == YES)
+	if (nullp(tail)) {
+	    if (unify(arg2, makeint(i), th) == YES)
 		return (prove_all(rest, sp[th], th));
-	} else if (listp(arg1) && improper_last_var) {
-	    if (unify(improper_last(arg1), NIL, th) == YES
-		&& unify(arg2, makeint(length(improper_butlast(arg1))),
-			 th) == YES)
-		return (prove_all(rest, sp[th], th));
-	} else if (integerp(arg2)) {
-	    i = GET_INT(arg2);
-	    res = NIL;
-	    while (i > 0) {
-		res = wlistcons(makevariant(th), res, th);
-		i--;
-	    }
-	    if (unify(arg1, res, th) == YES)
-		return (prove_all(rest, sp[th], th));
-	} else if (wide_variable_p(arg1) && wide_variable_p(arg2)) {
-	    ls = NIL;
-	    i = 0;
-	    while (1) {
-		unify(arg1, ls, th);
-		unify(arg2, makeint(i), th);
-		if (prove_all(rest, sp[th], th) == YES)
-		    return (YES);
-
-		unbind(save2, th);
-		i++;
-		ls = wlistcons(makevariant(th), ls, th);
-	    }
+	    return (NO);
 	}
-	wp[th] = save1;
-	unbind(save2, th);
+
+	save1 = wp[th];
+	save2 = sp[th];
+	save3 = ac[th];
+	ls = NIL;
+	if (integerp(arg2)) {
+	    while (i < GET_INT(arg2)) {
+		ls = wlistcons(makevariant(th), ls, th);
+		i++;
+	    }
+	    if (i == GET_INT(arg2) && unify(tail, ls, th) == YES)
+		return (prove_all(rest, sp[th], th));
+	    return (NO);
+	}
+	// both are variable. longer list is made on backtrack
+	for (j = 0; cut_pending[th] == 0; j++) {
+	    ls = NIL;
+	    for (k = 0; k < j; k++)
+		ls = wlistcons(makevariant(th), ls, th);
+	    unify(tail, ls, th);
+	    unify(arg2, makeint(i + j), th);
+	    if (prove_all(rest, sp[th], th) == YES)
+		return (YES);
+	    wp[th] = save1;
+	    unbind(save2, th);
+	    ac[th] = save3;
+	}
 	return (NO);
     }
     exception(ARITY_ERR, ind, arglist, th);
@@ -525,6 +448,8 @@ int b_repeat(int arglist, int rest, int th)
 	wp[th] = save1;
 	unbind(save2, th);
 	ac[th] = save3;
+	if (cut_pending[th] != 0)
+	    return (NO);
 	goto loop;
     }
 
@@ -567,27 +492,27 @@ int b_op(int arglist, int rest, int th)
 	    exception(MODIFY_OPE_ERR, ind, arg3, th);
 
 	type = NIL;
-	if (arg2 == makeconst("xfx")) {
+	if (eqlp(arg2, makeconst("xfx"))) {
 	    type = XFX;
 
-	} else if (arg2 == makeconst("yfx")) {
+	} else if (eqlp(arg2, makeconst("yfx"))) {
 	    if (GET_OPT(arg3) == XF || GET_OPT(arg3) == YF)
 		exception(OPE_SPEC_ERR, ind, arg2, th);
 	    type = YFX;
-	} else if (arg2 == makeconst("xfy")) {
+	} else if (eqlp(arg2, makeconst("xfy"))) {
 	    if (GET_OPT(arg3) == XF || GET_OPT(arg3) == YF)
 		exception(OPE_SPEC_ERR, ind, arg2, th);
 	    type = XFY;
-	} else if (arg2 == makeconst("fx"))
+	} else if (eqlp(arg2, makeconst("fx")))
 	    type = FX;
-	else if (arg2 == makeconst("fy"))
+	else if (eqlp(arg2, makeconst("fy")))
 	    type = FY;
-	else if (arg2 == makeconst("xf")) {
+	else if (eqlp(arg2, makeconst("xf"))) {
 	    if (GET_OPT(arg3) == XFX || GET_OPT(arg3) == YFX ||
 		GET_OPT(arg3) == XFY)
 		exception(OPE_SPEC_ERR, ind, arg2, th);
 	    type = XF;
-	} else if (arg2 == makeconst("yf")) {
+	} else if (eqlp(arg2, makeconst("yf"))) {
 	    if (GET_OPT(arg3) == XFX || GET_OPT(arg3) == YFX ||
 		GET_OPT(arg3) == XFY)
 		exception(OPE_SPEC_ERR, ind, arg2, th);
@@ -609,7 +534,9 @@ int b_op(int arglist, int rest, int th)
 		else if (!atomp(car(arg3)) && !operatorp(car(arg3)))
 		    exception(NOT_ATOM, ind, car(arg3), th);
 		else if (operatorp(car(arg3)))
-		    defoperator(GET_NAME(arg3), NIL, weight, type, 0);
+		    defoperator(GET_NAME(car(arg3)), NIL, weight, type, 0);
+		else if (builtinp(car(arg3)))
+		    defoperator(GET_NAME(car(arg3)), NIL, weight, type, 1);
 		else
 		    defoperator(GET_NAME(car(arg3)), NIL, weight, type, 2);
 
@@ -638,6 +565,9 @@ int b_n_ask(int arglist, int rest, int th)
     n = length(arglist);
     ind = makeind("ask", n, th);
     if (n == 0) {
+	// main thread takes bindings of variables[th] after all goals ended
+	if (thread_flag && th != 0)
+	    return (YES);
 	x1 = variables[th];
 	if (child_flag)
 	    memset(output_buffer, 0, sizeof(output_buffer));
@@ -732,18 +662,16 @@ int b_n_unify(int arglist, int rest, int th)
 
 int b_n_notunify(int arglist, int rest, int th)
 {
-    int n, ind, arg1, arg2, res;
+    int n, ind, arg1, arg2, res, save;
 
     n = length(arglist);
     ind = makeind("\\=", n, th);
     if (n == 2) {
 	arg1 = car(arglist);
 	arg2 = cadr(arglist);
-	if (operationp(arg1))
-	    arg1 = operate(arg1, th);
-	if (operationp(arg2))
-	    arg2 = operate(arg2, th);
+	save = sp[th];
 	res = unify(arg1, arg2, th);
+	unbind(save, th);
 	if (res == NO)
 	    return (prove_all(rest, sp[th], th));
 	else
@@ -823,7 +751,7 @@ int b_display(int arglist, int rest, int th)
 	quoted_flag = 1;
 	ignore_flag = 1;
 	print(arg2);
-	quoted_flag = 0;
+	quoted_flag = 1;
 	ignore_flag = 0;
 	output_stream = save;
 	return (prove_all(rest, sp[th], th));
@@ -860,7 +788,6 @@ int b_writeq(int arglist, int rest, int th)
 	    output_stream = arg1;
 	quoted_flag = 1;
 	print(arg2);
-	quoted_flag = 0;
 	output_stream = save;
 	return (prove_all(rest, sp[th], th));
     }
@@ -901,6 +828,7 @@ int b_nl(int arglist, int rest, int th)
 int b_put(int arglist, int rest, int th)
 {
     int n, ind, arg1, arg2;
+    char str[16];
 
     n = length(arglist);
     ind = makeind("put", n, th);
@@ -919,7 +847,15 @@ int b_put(int arglist, int rest, int th)
 	if (!integerp(arg2))
 	    exception(NOT_INT, ind, arg2, th);
 
-	fprintf(GET_PORT(arg1), "%c", (char) GET_INT(arg2));
+	if (aliasp(arg1))
+	    arg1 = GET_CAR(arg1);
+	if (GET_INT(arg2) < 256)
+	    fputc(GET_INT(arg2), GET_PORT(arg1));
+	else {
+	    memset(str, NUL, sizeof(str));
+	    ucs4_to_utf8(GET_INT(arg2), str);
+	    fputs(str, GET_PORT(arg1));
+	}
 	return (prove_all(rest, sp[th], th));
     }
     exception(ARITY_ERR, ind, arglist, th);
@@ -1049,7 +985,7 @@ int b_tab(int arglist, int rest, int th)
     n = length(arglist);
     ind = makeind("tab", n, th);
     if (n == 1) {
-	arg1 = standard_output;
+	arg1 = output_stream;
 	arg2 = car(arglist);
 	goto tab;
     } else if (n == 2) {
@@ -1102,9 +1038,70 @@ int singletonp(int x)
 
 
 
+/*
+ read/1, stdin/2, consult/1 and so on change current stream temporarily.
+ When error occurs in it, catch/3 (or top level) must restore them.
+*/
+static int stream_save[STREAMNEST][4];
+int stream_nest = 0;
+
+void push_stream(int ind, int th)
+{
+    if (stream_nest >= STREAMNEST)
+	exception(RESOURCE_ERR, ind, makestr("stream nest"), th);
+    stream_save[stream_nest][0] = input_stream;
+    stream_save[stream_nest][1] = output_stream;
+    stream_save[stream_nest][2] = repl_flag;
+    stream_save[stream_nest][3] = open_flag;
+    stream_nest++;
+}
+
+void pop_stream(void)
+{
+    stream_nest--;
+    input_stream = stream_save[stream_nest][0];
+    output_stream = stream_save[stream_nest][1];
+    repl_flag = stream_save[stream_nest][2];
+    open_flag = stream_save[stream_nest][3];
+}
+
+void save_state(flag_state * st)
+{
+    st->nest = stream_nest;
+    st->module = module_flag;
+    st->dynamic = dynamic_flag;
+    st->assert = assert_flag;
+    st->listing = listing_flag;
+    st->ignore = ignore_flag;
+    st->quoted = quoted_flag;
+    st->simp = simp_flag;
+    st->compiler = compiler_flag;
+}
+
+void restore_state(flag_state * st)
+{
+    while (stream_nest > st->nest) {
+	// file which was reading by consult
+	if (open_flag && !stream_save[stream_nest - 1][3]
+	    && input_stream != stream_save[stream_nest - 1][0]
+	    && GET_PORT(input_stream) != NULL)
+	    fclose(GET_PORT(input_stream));
+	pop_stream();
+    }
+    dialog_flag = 0;
+    module_flag = st->module;
+    dynamic_flag = st->dynamic;
+    assert_flag = st->assert;
+    listing_flag = st->listing;
+    ignore_flag = st->ignore;
+    quoted_flag = st->quoted;
+    simp_flag = st->simp;
+    compiler_flag = st->compiler;
+}
+
 int b_read(int arglist, int rest, int th)
 {
-    int n, ind, arg1, arg2, save1, save2, temp, res;
+    int n, ind, arg1, arg2, temp, res;
 
     n = length(arglist);
     ind = makeind("read", n, th);
@@ -1122,17 +1119,16 @@ int b_read(int arglist, int rest, int th)
 	if (!streamp(arg1) && !aliasp(arg1))
 	    exception(NOT_STREAM, ind, arg1, th);
 
-	save1 = input_stream;
-	save2 = repl_flag;
+	push_stream(ind, th);
 	input_stream = arg1;
 	if (aliasp(arg1))
 	    input_stream = GET_CAR(arg1);
 	repl_flag = 0;
 
-	temp = variable_to_call(readparse(th));
+	// variables in the term are not same as variables of query
+	temp = copy_term(variable_to_call(readparse(th)), th);
 	res = unify(arg2, temp, th);
-	input_stream = save1;
-	repl_flag = save2;
+	pop_stream();
 	if (res == YES)
 	    return (prove_all(rest, sp[th], th));
 	else {
@@ -1147,7 +1143,7 @@ int b_read(int arglist, int rest, int th)
 
 int b_read_line(int arglist, int rest, int th)
 {
-    int n, ind, arg1, arg2, save1, save2, res, pos;
+    int n, ind, arg1, arg2, res, pos;
     char str[STRSIZE], c;
 
     n = length(arglist);
@@ -1166,8 +1162,7 @@ int b_read_line(int arglist, int rest, int th)
 	if (!wide_variable_p(arg2) && !stringp(arg2))
 	    exception(NOT_STR, ind, arg2, th);
 
-	save1 = input_stream;
-	save2 = repl_flag;
+	push_stream(ind, th);
 	input_stream = arg1;
 	if (aliasp(arg1))
 	    input_stream = GET_CAR(arg1);
@@ -1185,8 +1180,7 @@ int b_read_line(int arglist, int rest, int th)
 	}
 	str[pos] = NUL;
 	res = unify(arg2, makestr(str), th);
-	input_stream = save1;
-	repl_flag = save2;
+	pop_stream();
 	if (res == YES)
 	    return (prove_all(rest, sp[th], th));
 	else
@@ -1199,7 +1193,7 @@ int b_read_line(int arglist, int rest, int th)
 
 int b_read_string(int arglist, int rest, int th)
 {
-    int n, ind, arg1, arg2, arg3, save1, save2, res, pos, maxlen;
+    int n, ind, arg1, arg2, arg3, res, pos, maxlen;
     char str[STRSIZE], c;
 
     n = length(arglist);
@@ -1225,8 +1219,7 @@ int b_read_string(int arglist, int rest, int th)
 	if (!wide_variable_p(arg3) && !stringp(arg3))
 	    exception(NOT_STR, ind, arg3, th);
 
-	save1 = input_stream;
-	save2 = repl_flag;
+	push_stream(ind, th);
 	input_stream = arg1;
 	if (aliasp(arg1))
 	    input_stream = GET_CAR(arg1);
@@ -1244,8 +1237,7 @@ int b_read_string(int arglist, int rest, int th)
 	}
 	str[pos] = NUL;
 	res = unify(arg3, makestr(str), th);
-	input_stream = save1;
-	repl_flag = save2;
+	pop_stream();
 	if (res == YES)
 	    return (prove_all(rest, sp[th], th));
 	else
@@ -1259,7 +1251,7 @@ int b_read_string(int arglist, int rest, int th)
 
 int b_skip(int arglist, int rest, int th)
 {
-    int n, ind, arg1, arg2, save;
+    int n, ind, arg1, arg2;
     char c, str[STRSIZE];
 
     n = length(arglist);
@@ -1277,8 +1269,8 @@ int b_skip(int arglist, int rest, int th)
 	if (!streamp(arg1) && !aliasp(arg1))
 	    exception(NOT_STREAM, ind, arg1, th);
 
-	save = input_stream;
-	input_stream = arg1;
+	push_stream(ind, th);
+	input_stream = aliasp(arg1) ? GET_CAR(arg1) : arg1;
 
 	do {
 	    c = readc();
@@ -1287,7 +1279,7 @@ int b_skip(int arglist, int rest, int th)
 	}
 	while (strcmp(str, GET_NAME(arg2)) != 0 && c != EOF);
 
-	input_stream = save;
+	pop_stream();
 	return (prove_all(rest, sp[th], th));
     }
     exception(ARITY_ERR, ind, arglist, th);
@@ -1297,7 +1289,7 @@ int b_skip(int arglist, int rest, int th)
 
 int b_stdin(int arglist, int rest, int th)
 {
-    int n, ind, arg1, arg2, save1, save2;
+    int n, ind, arg1, arg2, save2;
 
     n = length(arglist);
     ind = makeind("stdin", n, th);
@@ -1310,14 +1302,15 @@ int b_stdin(int arglist, int rest, int th)
 	if (!callablep(arg2))
 	    exception(NOT_CALLABLE, ind, arg2, th);
 
-	save1 = input_stream;
+	push_stream(ind, th);
+	input_stream = aliasp(arg1) ? GET_CAR(arg1) : arg1;
 	save2 = sp[th];
-	if (prove_all(arg2, sp[th], th) == YES) {
-	    input_stream = save1;
+	if (prove_goal(arg2, th) == YES) {
+	    pop_stream();
 	    return (prove_all(rest, sp[th], th));
 	}
 	unbind(save2, th);
-	input_stream = save1;
+	pop_stream();
 	return (NO);
     }
     exception(ARITY_ERR, ind, arglist, th);
@@ -1326,7 +1319,7 @@ int b_stdin(int arglist, int rest, int th)
 
 int b_stdout(int arglist, int rest, int th)
 {
-    int n, ind, arg1, arg2, save1, save2;
+    int n, ind, arg1, arg2, save2;
 
     n = length(arglist);
     ind = makeind("stdout", n, th);
@@ -1339,14 +1332,15 @@ int b_stdout(int arglist, int rest, int th)
 	if (!callablep(arg2))
 	    exception(NOT_CALLABLE, ind, arg2, th);
 
-	save1 = output_stream;
+	push_stream(ind, th);
+	output_stream = aliasp(arg1) ? GET_CAR(arg1) : arg1;
 	save2 = sp[th];
-	if (prove_all(arg2, sp[th], th) == YES) {
-	    output_stream = save1;
+	if (prove_goal(arg2, th) == YES) {
+	    pop_stream();
 	    return (prove_all(rest, sp[th], th));
 	}
 	unbind(save2, th);
-	output_stream = save1;
+	pop_stream();
 	return (NO);
     }
     exception(ARITY_ERR, ind, arglist, th);
@@ -1355,7 +1349,7 @@ int b_stdout(int arglist, int rest, int th)
 
 int b_stdinout(int arglist, int rest, int th)
 {
-    int n, ind, arg1, arg2, arg3, save1, save2, save3;
+    int n, ind, arg1, arg2, arg3, save3;
 
     n = length(arglist);
     ind = makeind("stdinout", n, th);
@@ -1366,22 +1360,21 @@ int b_stdinout(int arglist, int rest, int th)
 
 	if (!streamp(arg1) && !aliasp(arg1))
 	    exception(NOT_STREAM, ind, arg1, th);
-	if (!streamp(arg1) && !aliasp(arg2))
+	if (!streamp(arg2) && !aliasp(arg2))
 	    exception(NOT_STREAM, ind, arg2, th);
 	if (!callablep(arg3))
 	    exception(NOT_CALLABLE, ind, arg3, th);
 
-	save1 = input_stream;
-	save2 = output_stream;
+	push_stream(ind, th);
+	input_stream = aliasp(arg1) ? GET_CAR(arg1) : arg1;
+	output_stream = aliasp(arg2) ? GET_CAR(arg2) : arg2;
 	save3 = sp[th];
-	if (prove_all(arg3, sp[th], th) == YES) {
-	    input_stream = save1;
-	    output_stream = save2;
+	if (prove_goal(arg3, th) == YES) {
+	    pop_stream();
 	    return (prove_all(rest, sp[th], th));
 	}
 	unbind(save3, th);
-	input_stream = save1;
-	output_stream = save2;
+	pop_stream();
 	return (NO);
     }
     exception(ARITY_ERR, ind, arglist, th);
@@ -1443,7 +1436,7 @@ int b_open(int arglist, int rest, int th)
 	    output_stream = standard_output;
 	    return (prove_all(rest, sp[th], th));
 	} else {
-	    if (arg3 == makeconst("w")) {
+	    if (eqlp(arg3, makeconst("w"))) {
 		stream =
 		    makestream(fopen(GET_NAME(arg2), "w"), NPL_OUTPUT,
 			       NPL_TEXT, NIL, arg2);
@@ -1452,7 +1445,7 @@ int b_open(int arglist, int rest, int th)
 		    exception(CANT_OPEN, ind, arg2, th);
 		unify(arg1, stream, th);
 		return (prove_all(rest, sp[th], th));
-	    } else if (arg3 == makeconst("wb")) {
+	    } else if (eqlp(arg3, makeconst("wb"))) {
 		stream =
 		    makestream(fopen(GET_NAME(arg2), "wb"), NPL_OUTPUT,
 			       NPL_BINARY, NIL, arg2);
@@ -1461,7 +1454,7 @@ int b_open(int arglist, int rest, int th)
 		    exception(CANT_OPEN, ind, arg2, th);
 		unify(arg1, stream, th);
 		return (prove_all(rest, sp[th], th));
-	    } else if (arg3 == makeconst("r")) {
+	    } else if (eqlp(arg3, makeconst("r"))) {
 		stream =
 		    makestream(fopen(GET_NAME(arg2), "r"), NPL_INPUT,
 			       NPL_TEXT, NIL, arg2);
@@ -1470,7 +1463,7 @@ int b_open(int arglist, int rest, int th)
 		    exception(CANT_OPEN, ind, arg2, th);
 		unify(arg1, stream, th);
 		return (prove_all(rest, sp[th], th));
-	    } else if (arg3 == makeconst("rb")) {
+	    } else if (eqlp(arg3, makeconst("rb"))) {
 		stream =
 		    makestream(fopen(GET_NAME(arg2), "rb"), NPL_INPUT,
 			       NPL_BINARY, NIL, arg2);
@@ -1479,7 +1472,7 @@ int b_open(int arglist, int rest, int th)
 		    exception(CANT_OPEN, ind, arg2, th);
 		unify(arg1, stream, th);
 		return (prove_all(rest, sp[th], th));
-	    } else if (arg3 == makeconst("rw")) {
+	    } else if (eqlp(arg3, makeconst("rw"))) {
 		stream =
 		    makestream(fopen(GET_NAME(arg2), "r+"), NPL_INOUT,
 			       NPL_TEXT, NIL, arg2);
@@ -1488,9 +1481,11 @@ int b_open(int arglist, int rest, int th)
 		    exception(CANT_OPEN, ind, arg2, th);
 		unify(arg1, stream, th);
 		return (prove_all(rest, sp[th], th));
-	    } else if (arg3 == makeconst("a") || arg3 == makeconst("ra")) {
+	    } else if (eqlp(arg3, makeconst("a")) || eqlp(arg3, makeconst("ra"))) {
 		stream =
-		    makestream(fopen(GET_NAME(arg2), "a+"), NPL_INPUT,
+		    makestream(fopen(GET_NAME(arg2), "a+"),
+			       eqlp(arg3, makeconst("a")) ?
+			       NPL_OUTPUT : NPL_INOUT,
 			       NPL_TEXT, NIL, arg2);
 
 
@@ -1528,6 +1523,8 @@ int b_dup(int arglist, int rest, int th)
 	SET_AUX(addr, GET_AUX(arg1));	//for eof_action
 	if (unify(arg2, addr, th) == YES)
 	    return (prove_all(rest, sp[th], th));
+	else
+	    return (NO);
     }
     exception(ARITY_ERR, ind, arglist, th);
     return (NO);
@@ -1539,10 +1536,26 @@ int b_close(int arglist, int rest, int th)
     int n, ind, arg1;
 
     n = length(arglist);
-    ind = makeind("clsoe", n, th);
+    ind = makeind("close", n, th);
     if (n == 1) {
 	arg1 = car(arglist);
-	fclose(GET_PORT(arg1));
+	if (wide_variable_p(arg1))
+	    exception(INSTANTIATION_ERR, ind, arg1, th);
+	if (!streamp(arg1) && !aliasp(arg1))
+	    exception(NOT_STREAM, ind, arg1, th);
+	if (aliasp(arg1))
+	    arg1 = GET_CAR(arg1);
+
+	// standard stream is not closed
+	if (arg1 != standard_input && arg1 != standard_output
+	    && arg1 != standard_error) {
+	    if (GET_PORT(arg1) == GET_PORT(input_stream))
+		input_stream = standard_input;
+	    if (GET_PORT(arg1) == GET_PORT(output_stream))
+		output_stream = standard_output;
+	    fclose(GET_PORT(arg1));
+	    SET_PORT(arg1, NULL);	// closed. see streamp
+	}
 	return (prove_all(rest, sp[th], th));
     }
     exception(ARITY_ERR, ind, arglist, th);
@@ -1593,9 +1606,10 @@ int b_seeing(int arglist, int rest, int th)
 	arg1 = car(arglist);
 	if (!wide_variable_p(arg1))
 	    exception(NOT_VAR, ind, arg1, th);
-	if (unify(arg1, GET_CDR(input_stream), th) == YES) {
+	if (unify(arg1, GET_CDR(input_stream), th) == YES)
 	    return (prove_all(rest, sp[th], th));
-	}
+	else
+	    return (NO);
     }
     exception(ARITY_ERR, ind, arglist, th);
     return (NO);
@@ -1627,11 +1641,11 @@ int b_tell(int arglist, int rest, int th)
     ind = makeind("tell", n, th);
     if (n == 1) {
 	arg1 = car(arglist);
-	arg1 = makeatom(prolog_file_name(GET_NAME(arg1)), SIMP);
 	if (wide_variable_p(arg1))
 	    exception(INSTANTIATION_ERR, ind, arg1, th);
 	if (!atomp(arg1))
 	    exception(NOT_ATOM, ind, arg1, th);
+	arg1 = makeatom(prolog_file_name(GET_NAME(arg1)), SIMP);
 
 	if (eqp(arg1, makeconst("user"))) {
 	    output_stream = standard_output;
@@ -1642,7 +1656,7 @@ int b_tell(int arglist, int rest, int th)
 		makestream(fopen(GET_NAME(arg1), "w"), NPL_OUTPUT,
 			   NPL_TEXT, NIL, arg1);
 
-	    if (GET_PORT(input_stream) == NULL) {
+	    if (GET_PORT(output_stream) == NULL) {
 		output_stream = save;
 		exception(CANT_OPEN, ind, arg1, th);
 	    }
@@ -1663,6 +1677,8 @@ int b_telling(int arglist, int rest, int th)
 	arg1 = car(arglist);
 	if (unify(arg1, GET_CDR(output_stream), th) == YES)
 	    return (prove_all(rest, sp[th], th));
+	else
+	    return (NO);
     }
     exception(ARITY_ERR, ind, arglist, th);
     return (NO);
@@ -1715,7 +1731,7 @@ int b_flush(int arglist, int rest, int th)
 
 int b_consult(int arglist, int rest, int th)
 {
-    int n, ind, arg1, clause, save;
+    int n, ind, arg1, clause;
     char str[STRSIZE];
 
     n = length(arglist);
@@ -1730,20 +1746,22 @@ int b_consult(int arglist, int rest, int th)
 	    exception(NOT_ATOM, ind, arg1, th);
 
 	arg1 = makeatom(prolog_file_name(GET_NAME(arg1)), SIMP);
-	save = input_stream;
+	push_stream(ind, th);
 	input_stream =
 	    makestream(fopen(GET_NAME(arg1), "r"), NPL_INPUT, NPL_TEXT,
 		       NIL, arg1);
 
-	if (GET_PORT(input_stream) == NULL)
+	if (GET_PORT(input_stream) == NULL) {
+	    pop_stream();
 	    exception(CANT_OPEN, ind, arg1, th);
+	}
 
 	//object file ex "foo.o"
 	n = strlen(GET_NAME(arg1));
 	strcpy(str, GET_NAME(arg1));
 	if (str[n - 1] == 'o' && str[n - 2] == '.') {
 	    dynamic_link(arg1);
-	    input_stream = save;
+	    pop_stream();
 	    goto exit;
 	}
 
@@ -1763,7 +1781,7 @@ int b_consult(int arglist, int rest, int th)
 	    if (operationp(clause) && car(clause) == NECK
 		&& length(clause) == 2) {
 		clause = cadr(clause);
-		prove_all(clause, sp[th], th);
+		prove_goal(clause, th);
 		goto skip;
 	    }
 	    // DCG syntax e.g. a-->b.
@@ -1775,13 +1793,13 @@ int b_consult(int arglist, int rest, int th)
 	    b_assert(list1(clause), NIL, th);
 	}
 	fclose(GET_PORT(input_stream));
-	input_stream = save;
+	pop_stream();
 
       exit:
 	if (execute_list != NIL) {
 	    execute_list = reverse(execute_list);
 	    while (!nullp(execute_list)) {
-		prove_all(car(execute_list), sp[th], th);
+		prove_goal(car(execute_list), th);
 		execute_list = cdr(execute_list);
 	    }
 	}
@@ -1794,7 +1812,7 @@ int b_consult(int arglist, int rest, int th)
 
 int b_reconsult(int arglist, int rest, int th)
 {
-    int n, ind, arg1, clause, clause1, head, atom, save;
+    int n, ind, arg1, clause, clause1, head, atom, lis;
     char str[STRSIZE];
 
     n = length(arglist);
@@ -1811,20 +1829,22 @@ int b_reconsult(int arglist, int rest, int th)
 	    exception(NOT_ATOM, ind, arg1, th);
 
 	arg1 = makeatom(prolog_file_name(GET_NAME(arg1)), SIMP);
-	save = input_stream;
+	push_stream(ind, th);
 	input_stream =
 	    makestream(fopen(GET_NAME(arg1), "r"), NPL_INPUT, NPL_TEXT,
 		       NIL, arg1);
 
-	if (GET_PORT(input_stream) == NULL)
+	if (GET_PORT(input_stream) == NULL) {
+	    pop_stream();
 	    exception(CANT_OPEN, ind, arg1, th);
+	}
 
 	//object file ex "foo.o"
 	n = strlen(GET_NAME(arg1));
 	strcpy(str, GET_NAME(arg1));
 	if (str[n - 1] == 'o' && str[n - 2] == '.') {
 	    dynamic_link(arg1);
-	    input_stream = save;
+	    pop_stream();
 	    goto exit;
 	}
 
@@ -1844,12 +1864,13 @@ int b_reconsult(int arglist, int rest, int th)
 	    if (operationp(clause) && car(clause) == NECK
 		&& length(clause) == 2) {
 		clause = cadr(clause);
-		prove_all(clause, sp[th], th);
+		prove_goal(clause, th);
 		if (compiler_flag && builtinp(clause) && compoundp(clause)
 		    && car(clause) == makesys("initialization"))
 		    goto skip;
 
-		if (!module_flag && car(clause) != makesys("op"))
+		if (compiler_flag && !module_flag
+		    && car(clause) != makesys("op"))
 		    execute_list = cons(clause, execute_list);
 		goto skip;
 	    }
@@ -1898,10 +1919,17 @@ int b_reconsult(int arglist, int rest, int th)
 	    b_assert(list1(clause), NIL, th);
 	}
 	fclose(GET_PORT(input_stream));
-	input_stream = save;
+	pop_stream();
 	module_flag = 0;
 
       exit:
+	// goals of initialization/1
+	if (!compiler_flag) {
+	    lis = execute_list;
+	    execute_list = NIL;
+	    for (lis = reverse(lis); !nullp(lis); lis = cdr(lis))
+		prove_all(car(lis), sp[th], th);
+	}
 	return (prove_all(rest, sp[th], th));
     } else if (n == 2) {
 	arg1 = car(arglist);
@@ -1941,48 +1969,32 @@ void memoize_arity(int clause, int atom)
 
 int b_save(int arglist, int rest, int th)
 {
-    int n, ind, arg1;
-    static char str[STREAM];
-    char str1[STRSIZE];
+    int n, ind, arg1, save;
 
     n = length(arglist);
     ind = makeind("save", n, th);
-    if (n == 0) {
-	arg1 = NIL;
-	strcpy(str1, "library/startup.pl");
+    if (n == 0 || n == 1) {
+	if (n == 0)
+	    arg1 = makeconst("library/startup.pl");
+	else
+	    arg1 = car(arglist);
+	if (wide_variable_p(arg1))
+	    exception(INSTANTIATION_ERR, ind, arg1, th);
+	if (!atomp(arg1))
+	    exception(NOT_ATOM, ind, arg1, th);
+
 	arg1 = makeatom(prolog_file_name(GET_NAME(arg1)), SIMP);
+	save = output_stream;
 	output_stream =
 	    makestream(fopen(GET_NAME(arg1), "w"), NPL_OUTPUT, NPL_TEXT,
 		       NIL, arg1);
-	goto save;
-    } else if (n == 1) {
-	arg1 = car(arglist);
-	arg1 = makeatom(prolog_file_name(GET_NAME(arg1)), SIMP);
-	strcpy(str, GET_NAME(arg1));
-	output_stream =
-	    makestream(fopen(GET_NAME(arg1), "w"), NPL_OUTPUT,
-		       NPL_TEXT, NIL, arg1);
-
-      save:
 	if (GET_PORT(output_stream) == NULL) {
+	    output_stream = save;
 	    exception(CANT_OPEN, ind, arg1, th);
 	}
 	b_listing(NIL, NIL, th);
 	fclose(GET_PORT(output_stream));
-	output_stream = standard_output;
-	return (prove_all(rest, sp[th], th));
-
-    } else if (n == 0) {
-	if (str[0] == NUL) {
-	    exception(ILLEGAL_ARGS, ind, NIL, th);
-	}
-
-	output_stream =
-	    makestream(fopen(str, "w"), NPL_OUTPUT,
-		       NPL_TEXT, NIL, makeatom(str, SIMP));
-	b_listing(NIL, NIL, th);
-	fclose(GET_PORT(output_stream));
-	output_stream = standard_output;
+	output_stream = save;
 	return (prove_all(rest, sp[th], th));
     }
     exception(ARITY_ERR, ind, arglist, th);
@@ -1992,7 +2004,9 @@ int b_save(int arglist, int rest, int th)
 
 int b_directory(int arglist, int rest, int th)
 {
-    int n, ind, arg1, arg2, arg3, arg4, arg5, arg6, save, mode, date, time;
+    int n, ind, arg1, arg2, arg3, arg4, arg5, arg6, save, save1, save2,
+	mode, date, time, res;
+    char path[STRSIZE * 2];
     DIR *dir;
     struct dirent *dp;
     struct stat stat_buf;
@@ -2024,6 +2038,8 @@ int b_directory(int arglist, int rest, int th)
 	    exception(NOT_VAR, ind, arg6, th);
 
 	save = sp[th];
+	save1 = wp[th];
+	save2 = ac[th];
 	dir = opendir(GET_NAME(arg1));
 	if (dir == NULL) {
 	    exception(SYSTEM_ERR, ind, makestr("opendir"), th);
@@ -2033,7 +2049,10 @@ int b_directory(int arglist, int rest, int th)
 	dp = readdir(dir);	// cppcheck-suppress readdirCalled
 
 	while (dp != NULL) {
-	    if (stat(dp->d_name, &stat_buf) == 0) {
+	    snprintf(path, sizeof(path), "%s/%s", GET_NAME(arg1),
+		     dp->d_name);
+	    // broken symbolic link is skipped
+	    if (stat(path, &stat_buf) == 0) {
 		if (S_ISREG(stat_buf.st_mode))
 		    mode = makeconst("file");
 		else if (S_ISDIR(stat_buf.st_mode))
@@ -2054,15 +2073,23 @@ int b_directory(int arglist, int rest, int th)
 		date = cons(makeint(t_st->tm_year + 1900), date);
 		date = cons(makeconst("date"), date);
 		SET_AUX(car(date), PRED);
-		unify(arg2, makeconst(dp->d_name), th);
-		unify(arg3, mode, th);
-		unify(arg4, time, th);
-		unify(arg5, date, th);
-		unify(arg6, makeint(stat_buf.st_size), th);
-		return (prove_all(rest, sp[th], th));
-	    } else
-		exception(SYSTEM_ERR, ind, makestr("readdir"), th);
-
+		if (unify(arg2, makeconst(dp->d_name), th) == YES
+		    && unify(arg3, mode, th) == YES
+		    && unify(arg4, time, th) == YES
+		    && unify(arg5, date, th) == YES
+		    && unify(arg6, stat_buf.st_size > 999999999 ?
+			 makelong(stat_buf.st_size) :
+			 makeint(stat_buf.st_size), th) == YES) {
+		    // next file is returned by backtracking
+		    res = prove_all(rest, sp[th], th);
+		    if (res != NO || cut_pending[th] != 0) {
+			closedir(dir);
+			return (res);
+		    }
+		}
+	    }
+	    wp[th] = save1;
+	    ac[th] = save2;
 	    unbind(save, th);
 	    dp = readdir(dir);	// cppcheck-suppress readdirCalled
 	}
@@ -2376,82 +2403,12 @@ int b_n_atsmaller(int arglist, int rest, int th)
 
 int atsmaller(int x, int y)
 {
-
-    if (nullp(x))
-	return (0);
-    else if (variablep(x) || variablep(y))
-	return (1);
-    else if (numberp(x) && numberp(y)) {
-	if (smallerp(x, y))
-	    return (1);
-	else
-	    return (0);
-    } else if (atomp(x) && atomp(y)) {
-	if (strcmp(GET_NAME(x), GET_NAME(y)) < 0)
-	    return (1);
-	else
-	    return (0);
-    } else if (structurep(x) && structurep(y)) {
-	if (length(x) < length(y))
-	    return (1);
-	else if (length(x) > length(y))
-	    return (0);
-	else if (atsmaller(car(x), car(y)))
-	    return (1);
-	else if (equalp(car(x), car(y)))
-	    return (atsmaller(cdr(x), cdr(y)));
-	else
-	    return (0);
-    } else if (floatp(x))
-	return (1);
-    else if (wide_integer_p(x) && atomp(y))
-	return (1);
-    else if (wide_integer_p(x) && structurep(y))
-	return (1);
-    else if (atomp(x) && structurep(y))
-	return (1);
-    else
-	return (0);
+    return (compare_term(x, y) < 0);
 }
 
 int ateqsmaller(int x, int y)
 {
-
-    if (nullp(x))
-	return (0);
-    else if (variablep(x) || variablep(y))
-	return (1);
-    else if (numberp(x) && numberp(y)) {
-	if (eqsmallerp(x, y))
-	    return (1);
-	else
-	    return (0);
-    } else if (atomp(x) && atomp(y)) {
-	if (strcmp(GET_NAME(x), GET_NAME(y)) <= 0)
-	    return (1);
-	else
-	    return (0);
-    } else if (structurep(x) && structurep(y)) {
-	if (length(x) < length(y))
-	    return (1);
-	else if (length(x) > length(y))
-	    return (0);
-	else if (ateqsmaller(car(x), car(y)))
-	    return (1);
-	else if (equalp(car(x), car(y)))
-	    return (ateqsmaller(cdr(x), cdr(y)));
-	else
-	    return (0);
-    } else if (floatp(x))
-	return (1);
-    else if (wide_integer_p(x) && atomp(y))
-	return (1);
-    else if (wide_integer_p(x) && structurep(y))
-	return (1);
-    else if (atomp(x) && structurep(y))
-	return (1);
-    else
-	return (0);
+    return (compare_term(x, y) <= 0);
 }
 
 
@@ -2656,7 +2613,7 @@ int b_call(int arglist, int rest, int th)
 	if (atom_constant_p(arg1))
 	    arg1 = makeatom(GET_NAME(arg1), PRED);
 
-	return (prove_all(addtail_body(rest, arg1, th), sp[th], th));
+	return (prove_call(arg1, rest, th));
     }
     exception(ARITY_ERR, ind, arglist, th);
     return (NO);
@@ -2675,7 +2632,7 @@ int b_not(int arglist, int rest, int th)
 	if (!callablep(arg1))
 	    exception(NOT_CALLABLE, ind, arg1, th);
 
-	res = prove_all(arg1, sp[th], th);
+	res = prove_goal(arg1, th);
 	if (res == YES)
 	    return (NO);
 	else
@@ -2713,7 +2670,7 @@ int b_assert(int arglist, int rest, int th)
 	    exception(INSTANTIATION_ERR, ind, arg1, th);
 	if (singlep(arg1)) {
 	    if (GET_AUX(arg1) == SIMP || GET_AUX(arg1) == NIL)
-		SET_AUX(arg1, PRED);
+		arg1 = makepred(GET_NAME(arg1));
 	}
 	if (builtinp(arg1))
 	    exception(BUILTIN_EXIST, ind, arg1, th);
@@ -2763,7 +2720,7 @@ int b_asserta(int arglist, int rest, int th)
 	    exception(INSTANTIATION_ERR, ind, arg1, th);
 	if (singlep(arg1)) {
 	    if (GET_AUX(arg1) == SIMP || GET_AUX(arg1) == NIL)
-		SET_AUX(arg1, PRED);
+		arg1 = makepred(GET_NAME(arg1));
 	}
 	if (builtinp(arg1))
 	    exception(BUILTIN_EXIST, ind, arg1, th);
@@ -2802,71 +2759,82 @@ int b_asserta(int arglist, int rest, int th)
     return (NO);
 }
 
+// remove clause from predicate. return NO if clause has been already removed.
+static int remove_clause(int pred, int clause)
+{
+    int clauses, new_clauses, res;
+
+    new_clauses = NIL;
+    res = NO;
+    for (clauses = GET_CAR(pred); !nullp(clauses); clauses = cdr(clauses)) {
+	if (car(clauses) == clause) {
+	    res = YES;
+	    break;
+	}
+	new_clauses = cons(car(clauses), new_clauses);
+    }
+    if (res == YES)
+	SET_CAR(pred, append(listreverse(new_clauses), cdr(clauses)));
+    return (res);
+}
+
+// unify clause with head and body
+static int unify_clause(int head, int body, int clause, int th)
+{
+    clause = rename_clause(clause, th);
+    if (clausep(clause))
+	return (unify(head, cadr(clause), th) == YES
+		&& unify(body, caddr(clause), th) == YES);
+    else
+	return (unify(head, clause, th) == YES
+		&& unify(body, NTRUE, th) == YES);
+}
+
 int b_retract(int arglist, int rest, int th)
 {
-    int n, ind, arg1, clause, head, clauses, new_clauses, save1, save2;
+    int n, ind, arg1, clause, head, body, pred, clauses, save1, save2,
+	save3;
 
-    save2 = sp[th];
-    clause = clauses = head = NIL;
     n = length(arglist);
     ind = makeind("retract", n, th);
     if (n == 1) {
 	arg1 = car(arglist);
 	if (wide_variable_p(arg1))
 	    exception(INSTANTIATION_ERR, ind, arg1, th);
-	if (operationp(arg1) && !predicatep(cadr(arg1)))
-	    exception(NOT_CALLABLE, ind, arg1, th);
-	if (!operationp(arg1) && !predicatep(arg1))
-	    exception(NOT_CALLABLE, ind, arg1, th);
-	if (operationp(arg1) && builtinp(cadr(arg1)))
-	    exception(BUILTIN_EXIST, ind, arg1, th);
-	if (!operationp(arg1) && builtinp(arg1))
-	    exception(BUILTIN_EXIST, ind, arg1, th);
-
-	if (singlep(arg1)) {
-	    arg1 = list1(arg1);
+	if (singlep(arg1))
+	    arg1 = makepred(GET_NAME(arg1));
+	head = arg1;
+	body = NTRUE;
+	if (clausep(arg1) && length(arg1) == 3) {
+	    head = cadr(arg1);
+	    body = caddr(arg1);
+	    if (atom_constant_p(head))
+		head = makepred(GET_NAME(head));
 	}
-	if (atom_predicate_p(arg1))
-	    clauses = GET_CAR(arg1);
-	else if (predicatep(arg1))
-	    clauses = GET_CAR(car(arg1));
-	else if (clausep(arg1) && atom_predicate_p(cadr(arg1)))
-	    clauses = GET_CAR(cadr(arg1));
-	else if (clausep(arg1))
-	    clauses = GET_CAR(car(cadr(arg1)));
+	if (wide_variable_p(head))
+	    exception(INSTANTIATION_ERR, ind, arg1, th);
+	if (builtinp(head) || compiledp(head))
+	    exception(BUILTIN_EXIST, ind, arg1, th);
+	if (!predicatep(head) && !user_operation_p(head))
+	    exception(NOT_CALLABLE, ind, arg1, th);
+	pred = singlep(head) ? head : car(head);
 
-	new_clauses = NIL;
+	clauses = GET_CAR(pred);
 	save1 = wp[th];
-	while (!nullp(clauses)) {
+	save2 = sp[th];
+	save3 = ac[th];
+	while (!nullp(clauses) && cut_pending[th] == 0) {
 	    clause = car(clauses);
 	    clauses = cdr(clauses);
-
-	    if (unify(arg1, clause, th) == YES) {
-		if (atom_predicate_p(arg1))
-		    SET_CAR(clause,
-			    append(listreverse(new_clauses), clauses));
-		else if (predicatep(arg1))
-		    SET_CAR(car(arg1),
-			    append(listreverse(new_clauses), clauses));
-		else if (clausep(arg1) && atom_predicate_p(cadr(arg1)))
-		    SET_CAR(cadr(arg1),
-			    append(listreverse(new_clauses), clauses));
-		else if (clausep(arg1))
-		    SET_CAR(car(cadr(arg1)),
-			    append(listreverse(new_clauses), clauses));
-
+	    if (unify_clause(head, body, clause, th)
+		&& remove_clause(pred, clause) == YES) {
 		if (prove_all(rest, sp[th], th) == YES)
 		    return (YES);
-		else
-		    goto next;
 	    }
-	    new_clauses = cons(clause, new_clauses);
-	  next:
 	    wp[th] = save1;
+	    ac[th] = save3;
 	    unbind(save2, th);
 	}
-	wp[th] = save1;
-	sp[th] = save2;
 	return (NO);
     }
     exception(ARITY_ERR, ind, arglist, th);
@@ -2876,61 +2844,51 @@ int b_retract(int arglist, int rest, int th)
 
 int b_retractall(int arglist, int rest, int th)
 {
-    int n, ind, arg1, clause, head, clauses, new_clauses, save1, save2;
+    int n, ind, arg1, clause, head, body, pred, clauses, save1, save2,
+	save3;
 
-    save2 = sp[th];
-    clause = clauses = head = NIL;
     n = length(arglist);
     ind = makeind("retractall", n, th);
     if (n == 1) {
 	arg1 = car(arglist);
 	if (wide_variable_p(arg1))
 	    exception(INSTANTIATION_ERR, ind, arg1, th);
-	if (operationp(arg1) && !predicatep(cadr(arg1)))
-	    exception(NOT_CALLABLE, ind, arg1, th);
-	if (!operationp(arg1) && !predicatep(arg1))
-	    exception(NOT_CALLABLE, ind, arg1, th);
-	if (operationp(arg1) && builtinp(cadr(arg1)))
-	    exception(BUILTIN_EXIST, ind, arg1, th);
-	if (!operationp(arg1) && builtinp(arg1))
-	    exception(BUILTIN_EXIST, ind, arg1, th);
-
-	if (singlep(arg1)) {
-	    arg1 = list1(arg1);
+	if (singlep(arg1))
+	    arg1 = makepred(GET_NAME(arg1));
+	head = arg1;
+	body = NTRUE;
+	if (clausep(arg1) && length(arg1) == 3) {
+	    head = cadr(arg1);
+	    body = caddr(arg1);
+	    if (atom_constant_p(head))
+		head = makepred(GET_NAME(head));
 	}
-	if (atom_predicate_p(arg1))
-	    clauses = GET_CAR(arg1);
-	else if (predicatep(arg1))
-	    clauses = GET_CAR(car(arg1));
-	else if (clausep(arg1) && atom_predicate_p(cadr(arg1)))
-	    clauses = GET_CAR(cadr(arg1));
-	else if (clausep(arg1))
-	    clauses = GET_CAR(car(cadr(arg1)));
+	if (wide_variable_p(head))
+	    exception(INSTANTIATION_ERR, ind, arg1, th);
+	if (builtinp(head) || compiledp(head))
+	    exception(BUILTIN_EXIST, ind, arg1, th);
+	if (!predicatep(head) && !user_operation_p(head))
+	    exception(NOT_CALLABLE, ind, arg1, th);
+	pred = singlep(head) ? head : car(head);
+	if (!clausep(arg1))
+	    body = makeatom("_", ANONY);	// any body
 
-	new_clauses = NIL;
+	// predicate is defined even if it has no clause
+	memoize_arity(head, pred);
+	clauses = GET_CAR(pred);
 	save1 = wp[th];
+	save2 = sp[th];
+	save3 = ac[th];
 	while (!nullp(clauses)) {
 	    clause = car(clauses);
 	    clauses = cdr(clauses);
-
-	    if (unify(arg1, clause, th) == NO)
-		new_clauses = cons(clause, new_clauses);
+	    if (unify_clause(head, body, clause, th))
+		remove_clause(pred, clause);
+	    wp[th] = save1;
+	    ac[th] = save3;
+	    unbind(save2, th);
 	}
-	if (atom_predicate_p(arg1))
-	    SET_CAR(clause, listreverse(new_clauses));
-	else if (predicatep(arg1))
-	    SET_CAR(car(arg1), listreverse(new_clauses));
-	else if (clausep(arg1) && atom_predicate_p(cadr(arg1)))
-	    SET_CAR(cadr(arg1), listreverse(new_clauses));
-	else if (clausep(arg1))
-	    SET_CAR(car(cadr(arg1)), listreverse(new_clauses));
-
-	wp[th] = save1;
-	sp[th] = save2;
-	if (prove_all(rest, sp[th], th) == YES)
-	    return (YES);
-	else
-	    return (NO);
+	return (prove_all(rest, sp[th], th));
     }
     exception(ARITY_ERR, ind, arglist, th);
     return (NO);
@@ -2988,8 +2946,9 @@ int b_abolish(int arglist, int rest, int th)
 	    clauses = cdr(clauses);
 	}
 	SET_CAR(pred, listreverse(new_clauses));
+	SET_ARITY(pred, listremove(makeint(arity), GET_ARITY(pred)));
 	if (nullp(new_clauses))
-	    listremove(cadr(arg1), predicates);
+	    predicates = listremove(pred, predicates);
 	return (prove_all(rest, sp[th], th));
     }
     exception(ARITY_ERR, ind, arglist, th);
@@ -3023,8 +2982,8 @@ int b_clause(int arglist, int rest, int th)
 
 	save1 = wp[th];
 	save2 = sp[th];
-	while (!nullp(clauses)) {
-	    clause = car(clauses);
+	while (!nullp(clauses) && cut_pending[th] == 0) {
+	    clause = rename_clause(car(clauses), th);
 	    clauses = cdr(clauses);
 	    if (clausep(clause) && unify(arg1, cadr(clause), th) == YES &&
 		unify(arg2, caddr(clause), th) == YES) {
@@ -3048,8 +3007,8 @@ int b_clause(int arglist, int rest, int th)
 
 int b_nth_char(int arglist, int rest, int th)
 {
-    int n, ind, arg1, arg2, arg3, pos, code;
-    char str1[STRSIZE], str2[10];
+    int n, ind, arg1, arg2, arg3, i, pos, code;
+    char *str, buf[16];
 
     n = length(arglist);
     ind = makeind("nth_char", n, th);
@@ -3061,57 +3020,22 @@ int b_nth_char(int arglist, int rest, int th)
 	    exception(NOT_INT, ind, arg1, th);
 	if (!stringp(arg2))
 	    exception(NOT_STR, ind, arg2, th);
-	if (!wide_variable_p(arg3))
-	    exception(NOT_VAR, ind, arg3, th);
+	if (!wide_variable_p(arg3) && !integerp(arg3))
+	    exception(NOT_INT, ind, arg3, th);
 
-	pos = GET_INT(arg1);
-	strcpy(str1, GET_NAME(arg2));
-
-	if (str1[pos] == '\\') {
-	    str2[0] = str1[pos++];
-	    str2[1] = str1[pos++];
-	} else if (isUni2(str1[pos])) {
-	    str2[0] = str1[pos++];
-	    str2[1] = str1[pos++];
-	    str2[2] = NUL;
-	} else if (isUni3(str1[pos])) {
-	    str2[0] = str1[pos++];
-	    str2[1] = str1[pos++];
-	    str2[2] = str1[pos++];
-	    str2[3] = NUL;
-	} else if (isUni4(str1[pos])) {
-	    str2[0] = str1[pos++];
-	    str2[1] = str1[pos++];
-	    str2[2] = str1[pos++];
-	    str2[3] = str1[pos++];
-	    str2[4] = NUL;
-	} else if (isUni5(str1[pos])) {
-	    str2[0] = str1[pos++];
-	    str2[1] = str1[pos++];
-	    str2[2] = str1[pos++];
-	    str2[3] = str1[pos++];
-	    str2[4] = str1[pos++];
-	    str2[5] = NUL;
-	} else if (isUni6(str1[pos])) {
-	    str2[0] = str1[pos++];
-	    str2[1] = str1[pos++];
-	    str2[2] = str1[pos++];
-	    str2[3] = str1[pos++];
-	    str2[4] = str1[pos++];
-	    str2[5] = str1[pos++];
-	    str2[6] = NUL;
-	} else {		//ascii code
-	    str2[0] = str1[pos++];
-	    str2[1] = NUL;
+	str = GET_NAME(arg2);
+	pos = code = 0;
+	for (i = 0; i <= GET_INT(arg1); i++) {
+	    if (str[pos] == NUL)
+		return (NO);
+	    code = get_text_char(str, &pos, buf);
 	}
-
-	if (str2[0] == '\\')
-	    code = ctrl_to_number(str2[1]);
-	else			//unicode
-	    code = makeint(utf8_to_ucs4(str2));
-
-	unify(arg3, makeint(code), th);
-	return (prove_all(rest, sp[th], th));
+	if (i == 0)
+	    return (NO);
+	if (unify(arg3, makeint(code), th) == YES)
+	    return (prove_all(rest, sp[th], th));
+	else
+	    return (NO);
     }
     exception(ARITY_ERR, ind, arglist, th);
     return (NO);
@@ -3121,94 +3045,39 @@ int b_nth_char(int arglist, int rest, int th)
 //transform
 int b_name(int arglist, int rest, int th)
 {
-    int n, ind, arg1, arg2, ls, atom, pos, code, res;
-    char str1[STRSIZE], str2[10];
+    int n, ind, arg1, arg2, res;
+    char str[STRSIZE];
 
     n = length(arglist);
     ind = makeind("name", n, th);
     if (n == 2) {
 	arg1 = car(arglist);
 	arg2 = cadr(arglist);
-	if (wide_variable_p(arg1) && listp(arg2) && length(arg2) == -1)
+	if (wide_variable_p(arg1) && wide_variable_p(arg2))
 	    exception(INSTANTIATION_ERR, ind, arg1, th);
-	if (!wide_variable_p(arg1) && !atomp(arg1))
+	if (!wide_variable_p(arg1) && !atomp(arg1) && !numberp(arg1))
 	    exception(NOT_ATOM, ind, arg1, th);
-	if (wide_variable_p(arg1) && !listp(arg2))
+	if (!wide_variable_p(arg2) && !listp(arg2))
 	    exception(NOT_LIST, ind, arg2, th);
 
-
-	if (singlep(arg1) && !variablep(arg1)) {
-	    strcpy(str1, GET_NAME(arg1));
-	    ls = NIL;
-	    pos = 0;
-	    while (str1[pos] != NUL) {
-		if (str1[pos] == '\\') {
-		    str2[0] = str1[pos++];
-		    str2[1] = str1[pos++];
-		} else if (isUni2(str1[pos])) {
-		    str2[0] = str1[pos++];
-		    str2[1] = str1[pos++];
-		    str2[2] = NUL;
-		} else if (isUni3(str1[pos])) {
-		    str2[0] = str1[pos++];
-		    str2[1] = str1[pos++];
-		    str2[2] = str1[pos++];
-		    str2[3] = NUL;
-		} else if (isUni4(str1[pos])) {
-		    str2[0] = str1[pos++];
-		    str2[1] = str1[pos++];
-		    str2[2] = str1[pos++];
-		    str2[3] = str1[pos++];
-		    str2[4] = NUL;
-		} else if (isUni5(str1[pos])) {
-		    str2[0] = str1[pos++];
-		    str2[1] = str1[pos++];
-		    str2[2] = str1[pos++];
-		    str2[3] = str1[pos++];
-		    str2[4] = str1[pos++];
-		    str2[5] = NUL;
-		} else if (isUni6(str1[pos])) {
-		    str2[0] = str1[pos++];
-		    str2[1] = str1[pos++];
-		    str2[2] = str1[pos++];
-		    str2[3] = str1[pos++];
-		    str2[4] = str1[pos++];
-		    str2[5] = str1[pos++];
-		    str2[6] = NUL;
-		} else {	//ascii code
-		    str2[0] = str1[pos++];
-		    str2[1] = NUL;
-		}
-		if (str2[0] == '\\')
-		    code = ctrl_to_number(str2[1]);
-		else		//unicode
-		    code = makeint(utf8_to_ucs4(str2));
-		ls = cons(code, ls);
+	if (!wide_variable_p(arg1)) {
+	    if (atomp(arg1))
+		res = text_to_list(GET_NAME(arg1), 0);
+	    else {
+		number_to_text(arg1, str);
+		res = text_to_list(str, 0);
 	    }
-	    ls = listreverse(ls);
-	    res = unify(arg2, ls, th);
-	    if (res == YES)
-		return (prove_all(rest, sp[th], th));
-	    else
-		return (NO);
-	} else if (structurep(arg2)) {
-	    ls = arg2;
-	    str1[th] = NUL;
-	    while (!nullp(ls)) {
-		if (GET_INT(car(ls)) < ' ')
-		    sprintf(str2, "\\x%x\\", GET_INT(car(ls)));
-		else
-		    ucs4_to_utf8(GET_INT(car(ls)), str2);
-		strcat(str1, str2);
-		ls = cdr(ls);
-	    }
-	    atom = makeconst(str1);
-	    res = unify(arg1, atom, th);
-	    if (res == YES)
-		return (prove_all(rest, sp[th], th));
-	    else
-		return (NO);
-	} else
+	    res = unify(arg2, res, th);
+	} else {
+	    list_to_text(arg2, str, ind, th);
+	    res = text_to_number(str);
+	    if (nullp(res))
+		res = makeconst(str);
+	    res = unify(arg1, res, th);
+	}
+	if (res == YES)
+	    return (prove_all(rest, sp[th], th));
+	else
 	    return (NO);
     }
     exception(ARITY_ERR, ind, arglist, th);
@@ -3217,8 +3086,8 @@ int b_name(int arglist, int rest, int th)
 
 int b_list_text(int arglist, int rest, int th)
 {
-    int n, ind, arg1, arg2, ls, atom, pos, code, index, res;
-    char str1[STRSIZE], str2[10];
+    int n, ind, arg1, arg2, atom, index, res;
+    char str1[STRSIZE];
 
     n = length(arglist);
     ind = makeind("list_text", n, th);
@@ -3234,71 +3103,14 @@ int b_list_text(int arglist, int rest, int th)
 
 
 	if (atomp(arg2) || stringp(arg2)) {
-	    strcpy(str1, GET_NAME(arg2));
-	    ls = NIL;
-	    pos = 0;
-	    while (str1[pos] != NUL) {
-		if (str1[pos] == '\\') {
-		    str2[0] = str1[pos++];
-		    str2[1] = str1[pos++];
-		} else if (isUni2(str1[pos])) {
-		    str2[0] = str1[pos++];
-		    str2[1] = str1[pos++];
-		    str2[2] = NUL;
-		} else if (isUni3(str1[pos])) {
-		    str2[0] = str1[pos++];
-		    str2[1] = str1[pos++];
-		    str2[2] = str1[pos++];
-		    str2[3] = NUL;
-		} else if (isUni4(str1[pos])) {
-		    str2[0] = str1[pos++];
-		    str2[1] = str1[pos++];
-		    str2[2] = str1[pos++];
-		    str2[3] = str1[pos++];
-		    str2[4] = NUL;
-		} else if (isUni5(str1[pos])) {
-		    str2[0] = str1[pos++];
-		    str2[1] = str1[pos++];
-		    str2[2] = str1[pos++];
-		    str2[3] = str1[pos++];
-		    str2[4] = str1[pos++];
-		    str2[5] = NUL;
-		} else if (isUni6(str1[pos])) {
-		    str2[0] = str1[pos++];
-		    str2[1] = str1[pos++];
-		    str2[2] = str1[pos++];
-		    str2[3] = str1[pos++];
-		    str2[4] = str1[pos++];
-		    str2[5] = str1[pos++];
-		    str2[6] = NUL;
-		} else {	//ascii code
-		    str2[0] = str1[pos++];
-		    str2[1] = NUL;
-		}
-		if (str2[0] == '\\')
-		    code = ctrl_to_number(str2[1]);
-		else		//unicode
-		    code = makeint(utf8_to_ucs4(str2));
-		ls = cons(code, ls);
-	    }
-	    ls = listreverse(ls);
-	    res = unify(arg1, ls, th);
+	    res = unify(arg1, text_to_list(GET_NAME(arg2), 0), th);
 	    if (res == YES)
 		return (prove_all(rest, sp[th], th));
 	    else
 		return (NO);
 
 	} else if (structurep(arg1)) {
-	    ls = arg1;
-	    str1[th] = NUL;
-	    while (!nullp(ls)) {
-		if (GET_INT(car(ls)) < ' ')
-		    sprintf(str2, "\\x%x\\", GET_INT(car(ls)));
-		else
-		    ucs4_to_utf8(GET_INT(car(ls)), str2);
-		strcat(str1, str2);
-		ls = cdr(ls);
-	    }
+	    list_to_text(arg1, str1, ind, th);
 
 	    index = hash(str1);
 	    if ((res = getatom(str1, SIMP, index)) != 0)
@@ -3364,7 +3176,7 @@ int b_atom_string(int arglist, int rest, int th)
 
 int b_char_code(int arglist, int rest, int th)
 {
-    int n, ind, arg1, arg2, code, res;
+    int n, ind, arg1, arg2, pos, code, res;
     char str[16];
 
     n = length(arglist);
@@ -3380,44 +3192,20 @@ int b_char_code(int arglist, int rest, int th)
 	if (!wide_variable_p(arg2) && !integerp(arg2))
 	    exception(NOT_INT, ind, arg2, th);
 
-
-	if (atomp(arg1) && !variablep(arg1)) {
-	    strcpy(str, GET_NAME(arg1));
-	    if (str[0] == '\\') {
-		if (str[1] == 'n')
-		    return (unify(arg2, makeint(EOL), th));
-		else if (str[1] == 't')
-		    return (unify(arg2, makeint(TAB), th));
-		else if (str[1] == 'f')
-		    return (unify(arg2, makeint(FF), th));
-		else if (str[1] == 'r')
-		    return (unify(arg2, makeint(CR), th));
-		else if (str[1] == 'v')
-		    return (unify(arg2, makeint(VT), th));
-		else if (str[1] == 'a')
-		    return (unify(arg2, makeint(BEL), th));
-		else if (str[1] == 'b')
-		    return (unify(arg2, makeint(BS), th));
-		else
-		    exception(ILLEGAL_ARGS, ind, arg1, th);
-	    }
-	    //unicode
-	    code = makeint(utf8_to_ucs4(str));
-	    res = unify(arg2, code, th);
-	    if (res == YES)
-		return (prove_all(rest, sp[th], th));
-	    else
-		return (NO);
-
-	} else if (integerp(arg2)) {
-	    //unicode
-	    ucs4_to_utf8(GET_INT(arg2), str);
+	if (!wide_variable_p(arg1)) {
+	    pos = 0;
+	    code = get_text_char(GET_NAME(arg1), &pos, str);
+	    res = unify(arg2, makeint(code), th);
+	} else {
+	    code = GET_INT(arg2);
+	    if (code < 1 || code > 0x10ffff)
+		exception(ILLEGAL_ARGS, ind, arg2, th);
+	    code_to_text(code, str);
 	    res = unify(arg1, makeconst(str), th);
-	    if (res == YES)
-		return (prove_all(rest, sp[th], th));
-	    else
-		return (NO);
-	} else
+	}
+	if (res == YES)
+	    return (prove_all(rest, sp[th], th));
+	else
 	    return (NO);
     }
     exception(ARITY_ERR, ind, arglist, th);
@@ -3446,12 +3234,14 @@ int b_concat(int arglist, int rest, int th)
 	if (!stringp(car(arg1)))
 	    exception(NOT_STR, ind, car(arg1), th);
 
+	if (strlen(GET_NAME(car(arg1))) >= STRSIZE)
+	    exception(RESOURCE_ERR, ind, makestr("strsize"), th);
 	strcpy(str1, GET_NAME(car(arg1)));
 	arg1 = cdr(arg1);
 	while (!nullp(arg1)) {
 	    if (!stringp(car(arg1)) && !atomp(car(arg1)))
 		exception(NOT_STR, ind, car(arg1), th);
-	    if (strlen(str1) + strlen(GET_NAME(car(arg1))) > STRSIZE)
+	    if (strlen(str1) + strlen(GET_NAME(car(arg1))) >= STRSIZE)
 		exception(RESOURCE_ERR, ind, makestr("strsize"), th);
 
 	    strcat(str1, GET_NAME(car(arg1)));
@@ -3474,7 +3264,9 @@ int b_concat(int arglist, int rest, int th)
 	    exception(NOT_STR, ind, arg2, th);
 	if (!wide_variable_p(arg3) && !stringp(arg3))
 	    exception(NOT_VAR, ind, arg3, th);
-	if (strlen(GET_NAME(arg1)) + strlen(GET_NAME(arg2)) > STRSIZE)
+	if (wide_variable_p(arg1) || wide_variable_p(arg2))
+	    exception(INSTANTIATION_ERR, ind, arglist, th);
+	if (strlen(GET_NAME(arg1)) + strlen(GET_NAME(arg2)) >= STRSIZE)
 	    exception(RESOURCE_ERR, ind, makestr("strsize"), th);
 
 	strcpy(str1, GET_NAME(arg1));
@@ -3521,8 +3313,7 @@ int b_string_length(int arglist, int rest, int th)
 
 int b_string_term(int arglist, int rest, int th)
 {
-    int n, ind, arg1, arg2, l, i, res;
-    char str[STRSIZE];
+    int n, ind, arg1, arg2, l, res;
 
     n = length(arglist);
     ind = makeind("string_term", n, th);
@@ -3538,16 +3329,16 @@ int b_string_term(int arglist, int rest, int th)
 
 	if (wide_variable_p(arg2)) {
 	    l = strlen(GET_NAME(arg1));
-	    memset(str, '\0', STRSIZE);
-	    strcpy(str, GET_NAME(arg1));
-	    for (i = 0; i < l; i++)
-		input_buffer[i] = str[i];
+	    if (l + 3 > sizeof(input_buffer))
+		exception(RESOURCE_ERR, ind, makestr("input_buffer"), th);
+	    strcpy(input_buffer, GET_NAME(arg1));
 
-	    input_buffer[l] = '.';
-	    input_buffer[l + 1] = 0;
+	    input_buffer[l] = ' ';
+	    input_buffer[l + 1] = '.';
+	    input_buffer[l + 2] = 0;
 	    read_string_term(0);	//initilize 
 	    dialog_flag = 1;
-	    res = readparse(th);
+	    res = copy_term(readparse(th), th);
 	    dialog_flag = 0;
 	    if (unify(arg2, res, th) == YES)
 		return (prove_all(rest, sp[th], th));
@@ -3573,6 +3364,7 @@ int b_string_term(int arglist, int rest, int th)
 int read_string_term(int flag)
 {
     static int pos;
+    int c;
 
     if (flag == 0) {
 	pos = 0;
@@ -3582,13 +3374,19 @@ int read_string_term(int flag)
 	return (-1);
     }
 
-    return (input_buffer[pos++]);
+    // end of string is EOF
+    if (pos > strlen(input_buffer)) {
+	pos++;
+	return (EOF);
+    }
+    c = (unsigned char) input_buffer[pos++];
+    return (c == 0 ? EOF : c);
 }
 
 int b_substring(int arglist, int rest, int th)
 {
-    int n, ind, arg1, arg2, arg3, arg4, i, j, k, start, len, str;
-    char str1[STRSIZE], str2[STRSIZE];
+    int n, ind, arg1, arg2, arg3, arg4, i, pos, start, len, str;
+    char *str1, str2[STRSIZE], buf[16];
 
     n = length(arglist);
     ind = makeind("substring", n, th);
@@ -3615,19 +3413,25 @@ int b_substring(int arglist, int rest, int th)
 
 
 
-	strcpy(str1, GET_NAME(arg1));
+	if (wide_variable_p(arg2))
+	    exception(INSTANTIATION_ERR, ind, arg2, th);
+	if (wide_variable_p(arg3))
+	    exception(INSTANTIATION_ERR, ind, arg3, th);
+
 	start = GET_INT(arg2);
 	len = GET_INT(arg3);
-	if (string_length(arg1) < start + len - 1)
+	if (start < 1 || string_length(arg1) < start + len - 1)
 	    exception(RESOURCE_ERR, ind, makestr("strsize"), th);
-	i = 0;
-	j = start - 1;
-	k = start + len - 1;
-	memset(str2, '\0', STRSIZE);
-	while (j < k) {
-	    str2[i] = str1[j];
-	    i++;
-	    j++;
+	str1 = GET_NAME(arg1);
+	str2[0] = NUL;
+	pos = 0;
+	for (i = 1; i < start + len; i++) {
+	    get_text_char(str1, &pos, buf);
+	    if (i >= start) {
+		if (strlen(str2) + strlen(buf) >= STRSIZE)
+		    exception(RESOURCE_ERR, ind, makestr("strsize"), th);
+		strcat(str2, buf);
+	    }
 	}
 	str = makestr(str2);
 	if (unify(arg4, str, th) == YES)
@@ -3703,6 +3507,8 @@ int b_float_text(int arglist, int rest, int th)
 		return (NO);
 
 	} else if (stringp(arg2)) {
+	    if (nullp(text_to_number(GET_NAME(arg2))))
+		return (NO);
 	    flt = atof(GET_NAME(arg2));
 	    if (unify(arg1, makeflt(flt), th) == YES)
 		return (prove_all(rest, sp[th], th));
@@ -3726,20 +3532,20 @@ int b_int_text(int arglist, int rest, int th)
 	arg1 = car(arglist);
 	arg2 = cadr(arglist);
 
-	if (!wide_variable_p(arg1) && !integerp(arg1))
-	    exception(NOT_FLT, ind, arg1, th);
+	if (!wide_variable_p(arg1) && !wide_integer_p(arg1))
+	    exception(NOT_INT, ind, arg1, th);
 	if (!wide_variable_p(arg2) && !stringp(arg2))
 	    exception(NOT_STR, ind, arg2, th);
 
-	if (integerp(arg1)) {
-	    sprintf(str, "%d", get_int(arg1));
+	if (wide_integer_p(arg1)) {
+	    number_to_text(arg1, str);
 	    if (unify(arg2, makestr(str), th) == YES)
 		return (prove_all(rest, sp[th], th));
 	    else
 		return (NO);
 	} else if (stringp(arg2)) {
-	    i = atoi(GET_NAME(arg2));
-	    if (unify(arg1, makeint(i), th) == YES)
+	    i = text_to_number(GET_NAME(arg2));
+	    if (wide_integer_p(i) && unify(arg1, i, th) == YES)
 		return (prove_all(rest, sp[th], th));
 	    else
 		return (NO);
@@ -3780,7 +3586,7 @@ int b_ifthen(int arglist, int rest, int th)
 	if (variablep(arg2))
 	    exception(INSTANTIATION_ERR, ind, arg2, th);
 
-	if (prove_all(arg1, sp[th], th) == YES) {
+	if (prove_goal(arg1, th) == YES) {
 	    return (prove_all(addtail_body(rest, arg2, th), sp[th], th));
 	} else {
 	    unbind(save1, th);
@@ -3813,7 +3619,7 @@ int b_ifthenelse(int arglist, int rest, int th)
 	if (variablep(arg3))
 	    exception(INSTANTIATION_ERR, ind, arg3, th);
 
-	if (prove_all(arg1, sp[th], th) == YES) {
+	if (prove_goal(arg1, th) == YES) {
 	    return (prove_all(addtail_body(rest, arg2, th), sp[th], th));
 	} else {
 	    unbind(save1, th);
@@ -3858,7 +3664,7 @@ int b_case(int arglist, int rest, int th)
 	       (predicatep(arg1) || builtinp(arg1) || compiledp(arg1)
 		|| conjunctionp(arg1) || disjunctionp(arg1))) {
 	    ifthen = car(arg1);
-	    if (prove_all(cadr(ifthen), sp[th], th) == YES)
+	    if (prove_goal(cadr(ifthen), th) == YES)
 		return (prove_all
 			(addtail_body(rest, caddr(ifthen), th), sp[th],
 			 th));
@@ -3866,7 +3672,7 @@ int b_case(int arglist, int rest, int th)
 	    unbind(save1, th);
 	}
 
-	return (prove_all(addtail_body(rest, arg1, th), sp[th], th));
+	return (prove_call(arg1, rest, th));
 
     }
     exception(ARITY_ERR, ind, arglist, th);
@@ -3892,7 +3698,7 @@ int b_measure(int arglist, int rest, int th)
 	arg1 = car(arglist);
 	proof[th] = 0;
 	start_time = getETime();	//time_flag on and it store start time
-	prove_all(arg1, sp[th], th);
+	prove_goal(arg1, th);
 	end_time = getETime();
 	time = end_time - start_time;
 	lips = (double) proof[th] / time;
@@ -4033,6 +3839,8 @@ int b_break(int arglist, int rest, int th)
 	save2 = sp[th];
       repl:
 	ret = setjmp(buf2);
+	stack_limit = stack_limit_save;
+	wp_margin = WPMARGIN;
 	if (ret == 0) {
 	    while (1) {
 		printf("?= ");
@@ -4307,7 +4115,7 @@ int b_string(int arglist, int rest, int th)
 //-----structure------
 int b_functor(int arglist, int rest, int th)
 {
-    int n, ind, arg1, arg2, arg3, res, i;
+    int n, ind, arg1, arg2, arg3, res, name, i;
 
     n = length(arglist);
     ind = makeind("functor", n, th);
@@ -4332,62 +4140,36 @@ int b_functor(int arglist, int rest, int th)
 	    exception(NOT_ATOM, ind, arg2, th);
 
 
-	if (listp(arg1) && atomp(arg2) && integerp(arg3)) {
-	    i = GET_INT(arg3);
-	    if (i == 0) {
-		if (unify(arg1, arg2, th) == YES)
-		    return (prove_all(rest, sp[th], th));
-		else
-		    return (NO);
+	if (!wide_variable_p(arg1)) {
+	    if (atomicp(arg1) || stringp(arg1)) {	// atom number []
+		name = arg1;
+		i = 0;
+	    } else if (listp(arg1)) {
+		name = DOTOBJ;
+		i = 2;
 	    } else {
-
-		if (eqlp(arg2, DOTOBJ) && GET_INT(arg3) == 2)
-		    return (prove_all(rest, sp[th], th));
-		else
-		    return (NO);
+		name = car(arg1);
+		i = length(cdr(arg1));
 	    }
-	} else if (listp(arg1) &&
-		   wide_variable_p(arg2) && wide_variable_p(arg3)) {
-	    unify(arg2, makeatom(".", SYS), th);
-	    unify(arg3, makeint(2), th);
+	    if (unify(arg2, name, th) == YES
+		&& unify(arg3, makeint(i), th) == YES)
+		return (prove_all(rest, sp[th], th));
+	    else
+		return (NO);
+	}
+	// make structure
+	i = GET_INT(arg3);
+	res = NIL;
+	if (i == 0)
+	    res = arg2;
+	else {
+	    for (; i > 0; i--)
+		res = listcons(makevariant(th), res);
+	    res = list_to_term(listcons(arg2, res));
+	}
+	if (unify(arg1, res, th) == YES)
 	    return (prove_all(rest, sp[th], th));
-	} else if (structurep(arg1)) {
-	    if (unify(car(arg1), arg2, th) == YES &&
-		unify(makeint(length(cdr(arg1))), arg3, th) == YES)
-		return (prove_all(rest, sp[th], th));
-	    else
-		return (NO);
-	} else if (variablep(arg1) && constantp(arg2) && integerp(arg3)) {
-	    i = GET_INT(arg3);
-	    if (i == 0) {
-		if (unify(arg1, arg2, th) == YES)
-		    return (prove_all(rest, sp[th], th));
-		else
-		    return (NO);
-	    } else {
-		res = NIL;
-		while (i > 0) {
-		    res = cons(makevariant(th), res);
-		    i--;
-		}
-		res = reverse(res);
-		if (GET_AUX(arg2) == SIMP)
-		    SET_AUX(arg2, PRED);
-		res = cons(arg2, res);
-		if (arg2 == DOTOBJ && GET_INT(arg3) == 2)
-		    res = operate(res, th);
-		if (unify(arg1, res, th) == YES)
-		    return (prove_all(rest, sp[th], th));
-		else
-		    return (NO);
-	    }
-	} else if (atomicp(arg1)) {
-	    if (unify(arg1, arg2, th) == YES
-		&& unify(makeint(th), arg3, th) == YES)
-		return (prove_all(rest, sp[th], th));
-	    else
-		return (NO);
-	} else
+	else
 	    return (NO);
     }
     exception(ARITY_ERR, ind, arglist, th);
@@ -4413,19 +4195,23 @@ int b_arg(int arglist, int rest, int th)
 	    exception(NOT_INT, ind, arg1, th);
 	if (!compoundp(arg2))
 	    exception(NOT_COMPOUND, ind, arg2, th);
-	if (integerp(eval(arg1, th)) && GET_INT(eval(arg1, th)) < 0)
+	if (GET_INT(arg1) < 0)
 	    exception(LESS_THAN_ZERO, ind, arg1, th);
 
-	if (integerp(arg1) && structurep(arg2)) {
-	    i = GET_INT(arg1);
+	i = GET_INT(arg1);
+	if (listp(arg2)) {	// [a,b] is '.'(a,[b])
+	    if (i < 1 || i > 2)
+		return (NO);
+	    elt = (i == 1) ? car(arg2) : cdr(arg2);
+	} else {
 	    if (i < 1 || i >= length(arg2))
 		return (NO);
 	    elt = nth(cdr(arg2), i);
-	    if (unify(arg3, elt, th) == YES)
-		return (prove_all(rest, sp[th], th));
-	    else
-		return (NO);
 	}
+	if (unify(arg3, elt, th) == YES)
+	    return (prove_all(rest, sp[th], th));
+	else
+	    return (NO);
     }
     exception(ARITY_ERR, ind, arglist, th);
     return (NO);
@@ -4559,7 +4345,7 @@ int b_listing(int arglist, int rest, int th)
 //transform bwtween predicate and data
 int b_n_univ(int arglist, int rest, int th)
 {
-    int n, ind, arg1, arg2, res;
+    int n, ind, arg1, arg2, name, res;
 
     n = length(arglist);
     ind = makeind("=..", n, th);
@@ -4567,89 +4353,44 @@ int b_n_univ(int arglist, int rest, int th)
 	arg1 = car(arglist);
 	arg2 = cadr(arglist);
 
-	if (variablep(arg1) && variablep(arg2))
-	    exception(INSTANTIATION_ERR, ind, list2(arg1, arg2), th);
-	if (listp(arg2) && compoundp(car(arg2)))
-	    exception(NOT_ATOMIC, ind, arg2, th);
-	if (variablep(arg1) && nullp(arg2))
-	    exception(NON_EMPTY_LIST, ind, arg2, th);
-
-
-
-	if (!wide_variable_p(arg1) && atomicp(arg1)) {
-	    res = list1(arg1);
-	    SET_AUX(res, LIST);
-	    if (unify(res, arg2, th) == YES)
-		return (prove_all(rest, sp[th], th));
+	if (!wide_variable_p(arg1)) {
+	    if (atomicp(arg1) || stringp(arg1))
+		res = listcons(arg1, NIL);
+	    else if (listp(arg1))	// [a,b] is '.'(a,[b])
+		res = listcons(DOTOBJ,
+			       listcons(car(arg1),
+					listcons(cdr(arg1), NIL)));
 	    else
-		return (NO);
-	} else if (predicatep(arg1)) {
-	    res = structure_to_list(arg1);
-	    if (unify(res, arg2, th) == YES)
-		return (prove_all(rest, sp[th], th));
-	    else
-		return (NO);
-	} else if (builtinp(arg1)) {
-	    res = structure_to_list(arg1);
-	    if (unify(res, arg2, th) == YES)
-		return (prove_all(rest, sp[th], th));
-	    else
-		return (NO);
-	} else if (compiledp(arg1)) {
-	    res = structure_to_list(arg1);
-	    if (unify(res, arg2, th) == YES)
-		return (prove_all(rest, sp[th], th));
-	    else
-		return (NO);
-	} else if (operationp(arg1)) {
-	    res = structure_to_list(arg1);
-	    if (unify(res, arg2, th) == YES)
-		return (prove_all(rest, sp[th], th));
-	    else
-		return (NO);
-	} else if (user_operation_p(arg1)) {
-	    res = structure_to_list(arg1);
-	    if (unify(res, arg2, th) == YES)
-		return (prove_all(rest, sp[th], th));
-	    else
-		return (NO);
-	} else if (functionp(arg1)) {
-	    res = structure_to_list(arg1);
-	    if (unify(res, arg2, th) == YES)
-		return (prove_all(rest, sp[th], th));
-	    else
-		return (NO);
-	} else if (variablep(arg1) && listp(arg2)) {
-	    if (car(arg2) == DOTOBJ) {
-		arg2 = operate(arg2, th);
-		SET_AUX(arg2, 0);
-	    } else if (numberp(car(arg2))) {
-		return (NO);
-	    } else if (GET_AUX(car(arg2)) != SYS &&
-		       GET_AUX(car(arg2)) != COMP &&
-		       GET_AUX(car(arg2)) != OPE) {
-		arg2 = list_to_structure(arg2);
-		SET_AUX(car(arg2), PRED);
-	    } else {
-		arg2 = list_to_structure(arg2);
-	    }
-	    if (unify(arg1, arg2, th) == YES)
-		return (prove_all(rest, sp[th], th));
-	    else
-		return (NO);
-	} else if (listp(arg1)) {
-	    arg1 = list3(DOTOBJ, car(arg1), cdr(arg1));
-	    SET_AUX(arg1, LIST);
-	    if (unify(arg1, arg2, th) == YES)
-		return (prove_all(rest, sp[th], th));
-	    else
-		return (NO);
-	} else {
-	    if (unify(arg1, arg2, th) == YES)
+		res = structure_to_list(arg1);
+	    if (unify(arg2, res, th) == YES)
 		return (prove_all(rest, sp[th], th));
 	    else
 		return (NO);
 	}
+
+	n = length(arg2);
+	if (wide_variable_p(arg2) || n == -2)
+	    exception(INSTANTIATION_ERR, ind, list2(arg1, arg2), th);
+	if (!listp(arg2) || n == -1)
+	    exception(NOT_LIST, ind, arg2, th);
+	if (nullp(arg2))
+	    exception(NON_EMPTY_LIST, ind, arg2, th);
+	name = car(arg2);
+	if (wide_variable_p(name))
+	    exception(INSTANTIATION_ERR, ind, list2(arg1, arg2), th);
+	if (n == 1) {
+	    if (!atomicp(name) && !stringp(name))
+		exception(NOT_ATOMIC, ind, name, th);
+	    res = name;
+	} else {
+	    if (!atomp(name))
+		exception(NOT_ATOM, ind, name, th);
+	    res = list_to_term(arg2);
+	}
+	if (unify(arg1, res, th) == YES)
+	    return (prove_all(rest, sp[th], th));
+	else
+	    return (NO);
     }
     exception(ARITY_ERR, ind, arglist, th);
     return (NO);
@@ -4740,7 +4481,8 @@ int b_current_op(int arglist, int rest, int th)
 	   e.g. ',' ':-'  aux of operator is SIMP
 	   beclause of parsing. so change to OPE from SIMP
 	 */
-	if (getatom(GET_NAME(arg3), OPE, hash(GET_NAME(arg3))))
+	if (!wide_variable_p(arg3)
+	    && getatom(GET_NAME(arg3), OPE, hash(GET_NAME(arg3))))
 	    arg3 = makeatom(GET_NAME(arg3), OPE);
 
 	lis = op_list;
@@ -4831,7 +4573,7 @@ int b_reset_op(int arglist, int rest, int th)
     n = length(arglist);
     ind = makeind("reset_op", n, th);
     if (n == 0) {
-	init_operator();
+	reset_operator();
 	return (prove_all(rest, sp[th], th));
     }
     exception(ARITY_ERR, ind, arglist, th);
@@ -4894,14 +4636,14 @@ int b_gbc(int arglist, int rest, int th)
     ind = makeind("gc", n, th);
     if (n == 1) {
 	arg1 = car(arglist);
-	if (arg1 == makeconst("full")) {
+	if (eqlp(arg1, makeconst("full"))) {
 	    markcell(rest);
 	    gbc();
 	    return (prove_all(rest, sp[th], th));
-	} else if (arg1 == makeconst("on")) {
+	} else if (eqlp(arg1, makeconst("on"))) {
 	    gbc_flag = 1;
 	    return (prove_all(rest, sp[th], th));
-	} else if (arg1 == makeconst("off")) {
+	} else if (eqlp(arg1, makeconst("off"))) {
 	    gbc_flag = 0;
 	    return (prove_all(rest, sp[th], th));
 	} else {
@@ -5044,45 +4786,25 @@ static int has_extension(const char *name)
 char *prolog_file_name(char *name)
 {
     static char str[STRSIZE];
+    char *ext;
 
     const char *env_home = getenv("NPROLOG_HOME");
     const char *home = getenv("HOME");
 
-    /* 0 relative path */
-    strcpy(str, name);
-    if ((str[0] == '.' && str[1] == '/') ||
-	(str[0] == '.' && str[1] == '.' && str[2] == '/')) {
-	if (!has_extension(name))
-	    strcat(str, ".pl");
-	return (str);
-    }
-
-    /* 1. exist $NPROLOG_HOME */
-    if (env_home) {
-	strcpy(str, env_home);
-	strcat(str, "/");
-	strcat(str, name);
-	if (!has_extension(name))
-	    strcat(str, ".pl");
-	return (str);
-    }
-
-    /* 2. exist $HOME */
-    if (home) {
-	strcpy(str, home);
-	strcat(str, "/nprolog/");
-	strcat(str, name);
-	if (!has_extension(name))
-	    strcat(str, ".pl");
-	return (str);
-    }
-
-    /* absuolute path */
-    strcpy(str, name);
-    if (!has_extension(name))
-	strcat(str, ".pl");
+    ext = has_extension(name) ? "" : ".pl";
+    if (name[0] == '/' || strncmp(name, "./", 2) == 0
+	|| strncmp(name, "../", 3) == 0)
+	/* 0. absolute path or relative path */
+	snprintf(str, STRSIZE, "%s%s", name, ext);
+    else if (env_home)
+	/* 1. exist $NPROLOG_HOME */
+	snprintf(str, STRSIZE, "%s/%s%s", env_home, name, ext);
+    else if (home)
+	/* 2. exist $HOME */
+	snprintf(str, STRSIZE, "%s/nprolog/%s%s", home, name, ext);
+    else
+	snprintf(str, STRSIZE, "%s%s", name, ext);
     return (str);
-
 }
 
 int b_edit(int arglist, int rest, int th)
@@ -5109,14 +4831,9 @@ int b_edit(int arglist, int rest, int th)
 
 
 	editor = getenv("EDITOR");
-	if (editor == NULL) {
-	    strcpy(str, "edlog ");
-	    strcat(str, prolog_file_name(GET_NAME(arg1)));
-	} else {
-	    strcpy(str, editor);
-	    strcat(str, " ");
-	    strcat(str, prolog_file_name(GET_NAME(arg1)));
-	}
+	snprintf(str, sizeof(str), "%s %s",
+		 editor == NULL ? "edlog" : editor,
+		 prolog_file_name(GET_NAME(arg1)));
 	res = system(str);
 	if (res == -1)
 	    exception(SYSTEM_ERR, ind, arg1, th);
@@ -5137,17 +4854,17 @@ int b_edit(int arglist, int rest, int th)
 int b_shell(int arglist, int rest, int th)
 {
     int n, ind, arg1, res;
-    char str1[STRSIZE];
 
     n = length(arglist);
     ind = makeind("shell", n, th);
     if (n == 1) {
 	arg1 = car(arglist);
+	if (wide_variable_p(arg1))
+	    exception(INSTANTIATION_ERR, ind, arg1, th);
 	if (!singlep(arg1))
 	    exception(NOT_ATOM, ind, arg1, th);
 
-	strcpy(str1, GET_NAME(arg1));
-	res = system(str1);
+	res = system(GET_NAME(arg1));
 	if (res == -1)
 	    exception(SYSTEM_ERR, ind, arg1, th);
 	return (prove_all(rest, sp[th], th));
@@ -5169,10 +4886,15 @@ int b_syntaxerrors(int arglist, int rest, int th)
 	if (arg1 != YES && arg1 != NO && !wide_variable_p(arg1))
 	    exception(ILLEGAL_ARGS, ind, arg1, th);
 	if (arg2 != YES && arg2 != NO && !wide_variable_p(arg2))
-	    exception(ILLEGAL_ARGS, ind, arg1, th);
+	    exception(ILLEGAL_ARGS, ind, arg2, th);
 
 	res = unify(arg1, syntax_flag, th);
-	syntax_flag = arg2;
+	// syntaxerrors(X,X) only check the current setting
+	arg2 = deref(arg2, th);
+	if (res == YES && wide_variable_p(arg2))
+	    res = unify(arg2, syntax_flag, th);
+	else if (res == YES)
+	    syntax_flag = arg2;
 	if (res == YES)
 	    return (prove_all(rest, sp[th], th));
 	else
@@ -5196,7 +4918,7 @@ int b_fileerrors(int arglist, int rest, int th)
 	if (arg2 != YES && arg2 != NO && !wide_variable_p(arg2))
 	    exception(ILLEGAL_ARGS, ind, arg1, th);
 
-	res = unify(arg1, syntax_flag, th);
+	res = unify(arg1, fileerr_flag, th);
 	fileerr_flag = arg2;
 	if (res == YES)
 	    return (prove_all(rest, sp[th], th));
@@ -5229,10 +4951,13 @@ int b_statistics(int arglist, int rest, int th)
 	} else if (arg1 == makeatom("gc", SYS)) {
 	    if (unify(arg2, makeint(gc), th) == YES)
 		return (prove_all(rest, sp[th], th));
+	} else if (arg1 == makeatom("ac", SIMP)) {
+	    if (unify(arg2, makeint(ac[th]), th) == YES)
+		return (prove_all(rest, sp[th], th));
 	} else {
 	    return (NO);
 	}
-
+	return (NO);
     }
     exception(ARITY_ERR, ind, arglist, th);
     return (NO);
@@ -5250,12 +4975,14 @@ int b_sort(int arglist, int rest, int th)
 	arg1 = car(arglist);
 	arg2 = cadr(arglist);
 
-	if (!listp(arg1))
+	if (wide_variable_p(arg1))
+	    exception(INSTANTIATION_ERR, ind, arg1, th);
+	if (!listp(arg1) || length(arg1) < 0)
 	    exception(NOT_LIST, ind, arg1, th);
 	if (!wide_variable_p(arg2) && !listp(arg2))
 	    exception(NOT_LIST, ind, arg2, th);
 
-	if (unify(arg2, sort(remove_duplicate(arg1)), th) == YES)
+	if (unify(arg2, sort(arg1), th) == YES)
 	    return (prove_all(rest, sp[th], th));
 	else
 	    return (NO);
@@ -5274,7 +5001,9 @@ int b_keysort(int arglist, int rest, int th)
 	arg1 = car(arglist);
 	arg2 = cadr(arglist);
 
-	if (!listp(arg1))
+	if (wide_variable_p(arg1))
+	    exception(INSTANTIATION_ERR, ind, arg1, th);
+	if (!listp(arg1) || length(arg1) < 0)
 	    exception(NOT_LIST, ind, arg1, th);
 	if (!wide_variable_p(arg2) && !listp(arg2))
 	    exception(NOT_LIST, ind, arg2, th);
@@ -5669,7 +5398,7 @@ int b_ansi_cub(int arglist, int rest, int th)
 
 int b_ansi_sgr(int arglist, int rest, int th)
 {
-    int n, ind, arg1, m;
+    int n, ind, arg1, m, ls, i, elt;
 
     n = length(arglist);
     ind = makeind("ansi_sgr", n, th);
@@ -5677,19 +5406,29 @@ int b_ansi_sgr(int arglist, int rest, int th)
 	arg1 = car(arglist);
 	if (wide_variable_p(arg1))
 	    exception(INSTANTIATION_ERR, ind, arg1, th);
-	if (!integerp(arg1))
-	    exception(NOT_INT, ind, arg1, th);
-	if (negativep(arg1))
-	    exception(LESS_THAN_ZERO, ind, arg1, th);
-	if (get_int(arg1) > 47)
-	    exception(RESOURCE_ERR, ind, makestr("over 47"), th);
-
-	m = get_int(arg1);
-	ESCCOLOR(m);
-	if (m < 10)
-	    cursor_style = m;
-	else
-	    cursor_color = m;
+	// integer or list of integers
+	ls = listp(arg1) ? arg1 : listcons(arg1, NIL);
+	for (i = ls; !nullp(i); i = cdr(i)) {
+	    if (!listp(i))
+		exception(NOT_LIST, ind, arg1, th);
+	    elt = deref(car(i), th);
+	    if (wide_variable_p(elt))
+		exception(INSTANTIATION_ERR, ind, arg1, th);
+	    if (!integerp(elt))
+		exception(NOT_INT, ind, elt, th);
+	    if (negativep(elt))
+		exception(LESS_THAN_ZERO, ind, elt, th);
+	    if (get_int(elt) > 47)
+		exception(RESOURCE_ERR, ind, makestr("over 47"), th);
+	}
+	for (i = ls; !nullp(i); i = cdr(i)) {
+	    m = get_int(deref(car(i), th));
+	    ESCCOLOR(m);
+	    if (m < 10)
+		cursor_style = m;
+	    else
+		cursor_color = m;
+	}
 	return (prove_all(rest, sp[th], th));
     }
     exception(ARITY_ERR, ind, arglist, th);
@@ -5730,7 +5469,7 @@ int b_date_day(int arglist, int rest, int th)
     int n, ind, arg1, arg2, y, m, d, w;
 
     n = length(arglist);
-    ind = makeind("data_day", n, th);
+    ind = makeind("date_day", n, th);
     if (n == 2) {
 	arg1 = car(arglist);
 	arg2 = cadr(arglist);
@@ -5843,9 +5582,9 @@ int b_recordh(int arglist, int rest, int th)
 	if (!integerp(arg3))
 	    exception(NOT_INT, ind, arg3, th);
 
-	if (record_pt >= RECORDMAX)
-	    exception(RESOURCE_ERR, ind, makestr("recordmax"), th);
 	if (GET_ARITY(arg1) == NIL) {
+	    if (record_pt >= RECORDMAX)
+		exception(RESOURCE_ERR, ind, makestr("recordmax"), th);
 	    SET_ARITY(arg1, record_pt);
 	    record_pt++;
 	}
@@ -5893,8 +5632,8 @@ int b_retrieveh(int arglist, int rest, int th)
 	    if (car(term) != arg2)
 		goto skip;
 
-	    unify(arg3, cdr(term), th);
-	    if (prove_all(rest, sp[th], th) == YES)
+	    if (unify(arg3, cdr(term), th) == YES
+		&& prove_all(rest, sp[th], th) == YES)
 		return (YES);
 
 	    unbind(save1, th);
@@ -5908,6 +5647,12 @@ int b_retrieveh(int arglist, int rest, int th)
 }
 
 
+/* is addr a cell of record chain? (address from user) */
+static int valid_ref(int addr)
+{
+    return (addr > 0 && addr < HEAPSIZE && heap[addr].tag == STRUCT);
+}
+
 int b_instance(int arglist, int rest, int th)
 {
     int n, ind, arg1, arg2;
@@ -5920,6 +5665,8 @@ int b_instance(int arglist, int rest, int th)
 
 	if (!integerp(arg1))
 	    exception(NOT_INT, ind, arg1, th);
+	if (!valid_ref(get_int(arg1)))
+	    exception(NOT_RECORD, ind, arg1, th);
 	if (!wide_variable_p(arg2))
 	    exception(NOT_VAR, ind, arg2, th);
 
@@ -5960,7 +5707,8 @@ int b_recordz(int arglist, int rest, int th)
 	arg2 = copy_heap(arg2);	//copy arg2 to heap area
 	if (temp == NIL) {
 	    SET_RECORD(arg1, bcons(arg2, NIL));
-	    key_list = cons(arg1, key_list);
+	    if (!memq(arg1, key_list))
+		key_list = cons(arg1, key_list);
 	} else {
 	    while (cdr(temp) != NIL) {
 		temp = cdr(temp);
@@ -5998,6 +5746,8 @@ int b_record_after(int arglist, int rest, int th)
 
 	if (!integerp(arg1))
 	    exception(NOT_INT, ind, arg1, th);
+	if (!valid_ref(get_int(arg1)))
+	    exception(NOT_RECORD, ind, arg1, th);
 	if (wide_variable_p(arg2))
 	    exception(INSTANTIATION_ERR, ind, arg2, th);
 	if (!wide_variable_p(arg3))
@@ -6047,7 +5797,8 @@ int b_recorda(int arglist, int rest, int th)
 	chain = GET_RECORD(arg1);
 	arg2 = copy_heap(arg2);	//copy arg1 to heap area
 	if (chain == NIL) {
-	    key_list = cons(arg1, key_list);
+	    if (!memq(arg1, key_list))
+		key_list = cons(arg1, key_list);
 	}
 
 	SET_RECORD(arg1, bcons(arg2, chain));
@@ -6073,6 +5824,10 @@ int b_recorded(int arglist, int rest, int th)
 	arg2 = cadr(arglist);
 	arg3 = caddr(arglist);
 
+	if (wide_variable_p(arg1))
+	    exception(INSTANTIATION_ERR, ind, arg1, th);
+	if (!atomp(arg1))
+	    exception(NOT_ATOM, ind, arg1, th);
 	arg1 = makeatom(GET_NAME(arg1), SIMP);
 	chain = GET_RECORD(arg1);
 	save1 = wp[th];
@@ -6106,6 +5861,8 @@ int b_nref(int arglist, int rest, int th)
 	arg2 = cadr(arglist);
 	if (!integerp(arg1))
 	    exception(NOT_INT, ind, arg1, th);
+	if (!valid_ref(get_int(arg1)))
+	    exception(NOT_RECORD, ind, arg1, th);
 	if (!wide_variable_p(arg1) && !integerp(arg1))
 	    exception(NOT_INT, ind, arg2, th);
 
@@ -6118,6 +5875,7 @@ int b_nref(int arglist, int rest, int th)
 	    else
 		return (NO);
 	}
+	return (NO);
     }
     exception(ARITY_ERR, ind, arglist, th);
     return (NO);
@@ -6135,6 +5893,8 @@ int b_pref(int arglist, int rest, int th)
 
 	if (!integerp(arg1))
 	    exception(NOT_INT, ind, arg1, th);
+	if (!valid_ref(get_int(arg1)))
+	    exception(NOT_RECORD, ind, arg1, th);
 	if (!wide_variable_p(arg1) && !integerp(arg1))
 	    exception(NOT_INT, ind, arg2, th);
 
@@ -6147,6 +5907,7 @@ int b_pref(int arglist, int rest, int th)
 	    else
 		return (NO);
 	}
+	return (NO);
     }
     exception(ARITY_ERR, ind, arglist, th);
     return (NO);
@@ -6169,6 +5930,7 @@ int b_nth_ref(int arglist, int rest, int th)
 	if (!wide_variable_p(arg3))
 	    exception(NOT_VAR, ind, arg3, th);
 
+	arg1 = makeatom(GET_NAME(arg1), SIMP);
 	chain = GET_RECORD(arg1);
 	i = get_int(arg2);
 	if (chain == NIL)
@@ -6178,14 +5940,14 @@ int b_nth_ref(int arglist, int rest, int th)
 	    if (i == 1)
 		goto find;
 	    chain = cdr(chain);
+	    i--;
 	}
 	return (NO);
 
       find:
-	if (unify(arg2, makeint(chain), th) == YES) {
-	    if (prove(NIL, sp[th], rest, th) == YES)
-		return (YES);
-	}
+	if (unify(arg3, makeint(chain), th) == YES)
+	    return (prove(NIL, sp[th], rest, th));
+	return (NO);
     }
     exception(ARITY_ERR, ind, arglist, th);
     return (NO);
@@ -6202,6 +5964,8 @@ int b_replace(int arglist, int rest, int th)
 	arg2 = cadr(arglist);
 	if (!integerp(arg1))
 	    exception(NOT_INT, ind, arg1, th);
+	if (!valid_ref(get_int(arg1)))
+	    exception(NOT_RECORD, ind, arg1, th);
 	if (wide_variable_p(arg2))
 	    exception(INSTANTIATION_ERR, ind, arg2, th);
 
@@ -6218,21 +5982,47 @@ int b_replace(int arglist, int rest, int th)
 }
 
 
+/* remove the cell of record from the chain of its key */
+static int unlink_record(int addr)
+{
+    int list, key, chain, prev;
+
+    for (list = key_list; !nullp(list); list = cdr(list)) {
+	key = car(list);
+	prev = NIL;
+	for (chain = GET_RECORD(key); !nullp(chain); chain = cdr(chain)) {
+	    if (chain == addr) {
+		if (prev == NIL)
+		    SET_RECORD(key, cdr(chain));
+		else
+		    SET_CDR(prev, cdr(chain));
+		if (cdr(chain) != NIL)
+		    SET_AUX(cdr(chain), prev);
+		return (YES);
+	    }
+	    prev = chain;
+	}
+    }
+    return (NO);
+}
+
 int b_erase(int arglist, int rest, int th)
 {
     int n, ind, arg1, addr;
 
     n = length(arglist);
-    ind = makeind("erase", th, n);
+    ind = makeind("erase", n, th);
     if (n == 1) {
 	arg1 = car(arglist);
 	arg1 = deref(arg1, th);
 	if (!integerp(arg1))
 	    exception(NOT_INT, ind, arg1, th);
+	if (!valid_ref(get_int(arg1)))
+	    exception(NOT_RECORD, ind, arg1, th);
 
 	addr = get_int(arg1);
-	SET_CAR(addr, NIL);
-	return (YES);
+	unlink_record(addr);
+	return (prove_all(rest, sp[th], th));
     }
     exception(ARITY_ERR, ind, arglist, th);
     return (NO);
@@ -6290,7 +6080,6 @@ int b_removeh(int arglist, int rest, int th)
 	    return (0);
 	}
 	index = hash(GET_NAME(arg2));
-      repeat:
 	lis = record_hash_table[index][record_id];
 	prev = NIL;
 	while (lis != NIL) {
@@ -6298,7 +6087,7 @@ int b_removeh(int arglist, int rest, int th)
 	    if (car(term) != arg2)
 		goto skip;
 
-	    if (unify(arg3, cdr(term), th)) {
+	    if (unify(arg3, cdr(term), th) == YES) {
 		if (prev != NIL)
 		    SET_CDR(prev, cdr(lis));	// delete unified term
 		else
@@ -6306,13 +6095,14 @@ int b_removeh(int arglist, int rest, int th)
 		// if term is first one of list, set hashtable cdr of lis
 		if (prove_all(rest, sp[th], th) == YES)
 		    return (YES);
+		unbind(save1, th);
+		lis = cdr(lis);	// prev is not changed
+		continue;
 	    }
 	    unbind(save1, th);
-	    if (prev == NIL)
-		goto repeat;
 	  skip:
-	    lis = cdr(lis);
 	    prev = lis;
+	    lis = cdr(lis);
 	}
 	return (NO);
     }
@@ -6328,8 +6118,11 @@ int b_removeallh(int arglist, int rest, int th)
     ind = makeind("removeallh", n, th);
     if (n == 1) {
 	arg1 = car(arglist);
+	if (!atomp(arg1) || wide_variable_p(arg1))
+	    exception(NOT_ATOM, ind, arg1, th);
 	record_id = GET_ARITY(arg1) - 1;
-	SET_ARITY(arg1, NIL);
+	if (record_id < 0)	//no table
+	    return (prove_all(rest, sp[th], th));
 	for (i = 0; i < HASHTBSIZE; i++)
 	    record_hash_table[i][record_id] = NIL;
 	//as a result, removed term will be retrieve by GC

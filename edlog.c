@@ -3,6 +3,7 @@
 #include <signal.h>
 #include <termios.h>
 #include <ctype.h>
+#include <wchar.h>
 #include <ncurses.h>
 #include <locale.h>
 #include <stdbool.h>
@@ -19,6 +20,8 @@
 
 #define NUM_STR_MAX 5
 #define SHORT_STR_MAX 30
+#define PATH_STR_MAX 256
+#define TURN (COLS - LEFT_MARGIN)
 
 volatile sig_atomic_t ctrl_c = 0;
 volatile sig_atomic_t ctrl_z = 0;
@@ -81,7 +84,7 @@ int main(int argc, char *argv[])
 
     setlocale(LC_ALL, "");
     if (argc == 2)
-	strcpy(fname, argv[1]);
+	snprintf(fname, sizeof(fname), "%s", argv[1]);
 
     signal(SIGINT, signal_handler_c);
     signal(SIGSTOP, signal_handler_z);
@@ -114,7 +117,7 @@ int getch1(void)
     int c;
 
   retry:
-    timeout(0);
+    timeout(50);
     c = getch();
     timeout(-1);
     if (ctrl_c == 1) {
@@ -150,11 +153,15 @@ void clear_status()
 
 void restore_cursol()
 {
-    if (ed_col1 < COLS - LEFT_MARGIN)
-	ESCMOVE(ed_row + TOP_MARGIN - ed_start, ed_col1 + LEFT_MARGIN);
+    int x;
+
+    if (ed_col1 < TURN)
+	x = ed_col1 + LEFT_MARGIN;
     else
-	ESCMOVE(ed_row + TOP_MARGIN - ed_start,
-		ed_col1 - (COLS - LEFT_MARGIN) + LEFT_MARGIN);
+	x = ed_col1 - TURN + LEFT_MARGIN;
+    if (x > COLS)
+	x = COLS;
+    ESCMOVE(ed_row + TOP_MARGIN - ed_start, x);
 }
 
 void init_ncurses()
@@ -279,33 +286,18 @@ int increase_buffer(int row, int col)
     else if (isUni4(uc))
 	return (4);
     else
-	return (-1);
+	return (1);
 }
 
 // calculate terminal position to increase according to UTF8 unicode
 int increase_terminal(int row, int col)
 {
-    int unicode;
+    int w;
 
-    if (isUni3(ed_data[row][col])) {
-	unicode = utf8_to_ucs4(row, col);
-	// tai
-	if (unicode >= 0x0e00 && unicode <= 0x0e7f) {
-	    // combination character has 0 width in terminal
-	    if ((unicode >= 0x0E31 && unicode <= 0x0E3A)
-		|| (unicode >= 0x0E47 && unicode <= 0x0E4E)) {
-		return (0);
-	    }
-	    return (1);
-	}
-	// tamil
-	else if (unicode >= 0xb80 && unicode <= 0xbff)
-	    return (1);
-	else
-	    // kanji
-	    return (2);
-    } else
+    if (isUni1(ed_data[row][col]))
 	return (1);
+    w = wcwidth(utf8_to_ucs4(row, col));
+    return (w < 0 ? 1 : w);
 }
 
 // calculate buffer position to decrease according to UTF8 unicode
@@ -327,27 +319,9 @@ int decrease_buffer(int row, int col)
 // calculate terminal position to decrease according to UTF8 unicode
 int decrease_terminal(int row, int col)
 {
-    int unicode;
-
-    if (isUni3(ed_data[row][col - 2])) {
-	unicode = utf8_to_ucs4(row, col - 2);
-	//tai
-	if (unicode >= 0x0e00 && unicode <= 0x0e7f) {
-	    // combination character has 0 width in terminal
-	    if ((unicode >= 0x0E31 && unicode <= 0x0E3A)
-		|| (unicode >= 0x0E47 && unicode <= 0x0E4E)) {
-		return (0);
-	    } else
-		return (1);
-	}
-	// tamil
-	else if (unicode >= 0xb80 && unicode <= 0xbff)
-	    return (1);
-	else
-	    // kanji
-	    return (2);
-    } else
+    if (isUni1(ed_data[row][col]))
 	return (1);
+    return (increase_terminal(row, col - decrease_buffer(row, col) + 1));
 }
 
 // re calculate buffer position and terminal position at row
@@ -364,6 +338,8 @@ void recalculate_col(int row, int oldcol1)
 	    break;
 	} else if (ed_data[row][new_col] == 0) {
 	    break;
+	} else if (new_col1 + increase_terminal(row, new_col) > oldcol1) {
+	    break;		// middle of wide character
 	}
 	new_col1 = new_col1 + increase_terminal(row, new_col);
 	new_col = new_col + increase_buffer(row, new_col);
@@ -568,6 +544,8 @@ void return_key()
 {
     int i;
 
+    if (ed_end >= ROW_SIZE - 1)	// buffer is full
+	return;
     if (ed_row == ed_start + ed_scroll) {
 	restore_paren();
 	restore_bracket();
@@ -620,7 +598,7 @@ void tab_key()
 	remove_headspace(ed_row);
 	softtabs(i);
     } else {
-	softtabs(ed_tab - ed_col);
+	softtabs(ed_tab - ed_col1 % ed_tab);
     }
     display_screen();
     restore_cursol();
@@ -633,6 +611,8 @@ void backspace_key(void)
     if (ed_row == 0 && ed_col == 0)
 	return;
     else if (ed_col == 0) {
+	if (find_eol(ed_row - 1) + find_eol(ed_row) >= COL_SIZE)
+	    return;		// joined line is too long
 	restore_paren();
 	restore_bracket();
 	delete_row();
@@ -681,18 +661,13 @@ void line_begin()
 
 void line_end()
 {
-    int turn, i;
+    int turn, old_col1;
     turn = COLS - LEFT_MARGIN;
 
-    for (i = 0; i < COL_SIZE; i++) {
-	if (ed_data[ed_row][i] == NUL)
-	    break;
-    }
-
-    if (ed_col1 < turn && i < turn) {
-	ed_col = ed_col1 = i - 1;
-    } else {
-	ed_col = ed_col1 = i - 1;
+    old_col1 = ed_col1;
+    ed_col = find_eol(ed_row);
+    ed_col1 = find_eol1(ed_row);
+    if ((old_col1 < turn) != (ed_col1 < turn)) {
 	ESCCLSLA();
 	ESCMOVE(ed_row + TOP_MARGIN - ed_start, 1);
 	display_line(ed_row);
@@ -745,7 +720,8 @@ void sexp_next()
 	while (ed_data[ed_row][ed_col] != ' ' &&
 	       ed_data[ed_row][ed_col] != '(' &&
 	       ed_data[ed_row][ed_col] != ')'
-	       && ed_data[ed_row][ed_col] != EOL) {
+	       && ed_data[ed_row][ed_col] != EOL
+	       && ed_data[ed_row][ed_col] != 0) {
 	    ed_col++;
 	    ed_col1++;
 	}
@@ -898,8 +874,13 @@ void sexp_prev()
 {
     struct position pos;
 
+    if (ed_col == 0 && ed_row > 0) {	// go to end of previous line
+	ed_row--;
+	ed_col = find_eol(ed_row);
+	ed_col1 = find_eol1(ed_row);
+    }
     /* skip atom */
-    if (ed_data[ed_row][ed_col] != ' ' &&
+    if (ed_data[ed_row][ed_col] != ' ' && ed_data[ed_row][ed_col] != EOL &&
 	ed_data[ed_row][ed_col] != '(' && ed_data[ed_row][ed_col] != ')') {
 	while (ed_data[ed_row][ed_col] != ' ' &&
 	       ed_data[ed_row][ed_col] != '(' &&
@@ -959,8 +940,11 @@ void sexp_prev()
 	    ed_col1 = ed_col1 - decrease_terminal(ed_row, ed_col - 1);
 	    ed_col = ed_col - decrease_buffer(ed_row, ed_col - 1);
 	}
-	ed_col1++;
-	ed_col++;
+	if (ed_col != 0 || ed_data[ed_row][ed_col] == ' ' ||
+	    ed_data[ed_row][ed_col] == '(') {
+	    ed_col1++;
+	    ed_col++;
+	}
     }
 
   skip:
@@ -981,9 +965,14 @@ void word_prev()
 	ESCMOVE(ed_row + TOP_MARGIN - ed_start, ed_col1 + LEFT_MARGIN);
 	return;
     }
+    if (ed_col == 0 && ed_row > 0) {	// go to end of previous line
+	ed_row--;
+	ed_col = find_eol(ed_row);
+	ed_col1 = find_eol1(ed_row);
+    }
     // skip word char 
     if (is_word_char(ed_data[ed_row][ed_col])) {
-	while (is_word_char(ed_data[ed_row][ed_col])) {
+	while (ed_col > 0 && is_word_char(ed_data[ed_row][ed_col])) {
 	    ed_col1 = ed_col1 - decrease_terminal(ed_row, ed_col - 1);
 	    ed_col = ed_col - decrease_buffer(ed_row, ed_col - 1);
 	}
@@ -1010,18 +999,22 @@ void word_prev()
 
     // skip word char 
     if (is_word_char(ed_data[ed_row][ed_col])) {
-	while (is_word_char(ed_data[ed_row][ed_col])) {
+	while (ed_col > 0 && is_word_char(ed_data[ed_row][ed_col])) {
 	    ed_col1 = ed_col1 - decrease_terminal(ed_row, ed_col - 1);
 	    ed_col = ed_col - decrease_buffer(ed_row, ed_col - 1);
 	}
     }
 
-    ed_col1 = ed_col1 + increase_terminal(ed_row, ed_col);
-    ed_col = ed_col + increase_buffer(ed_row, ed_col);
+    if (!is_word_char(ed_data[ed_row][ed_col])) {
+	ed_col1 = ed_col1 + increase_terminal(ed_row, ed_col);
+	ed_col = ed_col + increase_buffer(ed_row, ed_col);
+    }
 
   skip:
-    if (ed_row > ed_start + ed_scroll) {
+    if (ed_row < ed_start) {
 	ed_start = ed_row - ed_scroll / 2;
+	if (ed_start < 0)
+	    ed_start = 0;
     }
     display_screen();
     restore_cursol();
@@ -1042,10 +1035,7 @@ void list_prev()
 	} else if (ed_col > 0 && ed_data[ed_row][ed_col] == EOL) {
 	    ed_col1--;
 	    ed_col--;
-	} else if (ed_row > 0 && ed_col == 0 &&
-		   (ed_data[ed_row][ed_col] == ' ' ||
-		    ed_data[ed_row][ed_col] == '(' ||
-		    ed_data[ed_row][ed_col] == EOL)) {
+	} else if (ed_row > 0 && ed_col == 0) {
 	    ed_col = ed_col1 = 0;
 	    ed_row--;
 	    while (ed_data[ed_row][ed_col] != EOL) {
@@ -1107,9 +1097,7 @@ void list_up()
 	} else if (ed_col > 0 && ed_data[ed_row][ed_col] == EOL) {
 	    ed_col1--;
 	    ed_col--;
-	} else if (ed_row > 0 && ed_col == 0 &&
-		   (ed_data[ed_row][ed_col] == ' ' ||
-		    ed_data[ed_row][ed_col] == EOL)) {
+	} else if (ed_row > 0 && ed_col == 0) {
 	    ed_col = ed_col1 = 0;
 	    ed_row--;
 	    while (ed_data[ed_row][ed_col] != EOL) {
@@ -1149,6 +1137,7 @@ void cut_line()
     copy_selection();
     delete_selection();
     ed_row = ed_clip_start;
+    ed_col = ed_col1 = 0;
     ed_clip_start = ed_clip_end = -1;
     restore_paren();
     restore_bracket();
@@ -1179,8 +1168,20 @@ void mark_unmark(void)
     }
 }
 
+void status_message(const char *msg)
+{
+    clear_status();
+    CHECK(addstr, msg);
+    ESCRST();
+    restore_cursol();
+}
+
 void cut_selection()
 {
+    if (ed_clip_start == -1 || ed_clip_end - ed_clip_start >= COPY_SIZE) {
+	status_message(ed_clip_start == -1 ? "no mark" : "too many lines");
+	return;
+    }
     copy_selection();
     delete_selection();
     restore_paren();
@@ -1191,7 +1192,7 @@ void cut_selection()
     ed_row = ed_clip_start - 1;
     if (ed_row < 0)
 	ed_row = 0;
-    ed_col = 0;
+    ed_col = ed_col1 = 0;
     ed_clip_start = ed_clip_end = -1;
     display_screen();
     restore_cursol();
@@ -1201,6 +1202,7 @@ void cut_selection()
 void uncut_selection()
 {
     paste_selection();
+    ed_col = ed_col1 = 0;
     restore_paren();
     restore_bracket();
     display_screen();
@@ -1210,14 +1212,18 @@ void uncut_selection()
 
 void save_selection()
 {
+    if (ed_clip_start == -1 || ed_clip_end - ed_clip_start >= COPY_SIZE) {
+	status_message(ed_clip_start == -1 ? "no mark" : "too many lines");
+	return;
+    }
     copy_selection();
     ed_row = ed_clip_start;
+    ed_col = ed_col1 = 0;
     ed_clip_start = ed_clip_end = -1;
     restore_paren();
     restore_bracket();
     display_screen();
     restore_cursol();
-    modify_flag = true;
 }
 
 //-----------------command----------------------------
@@ -1230,8 +1236,7 @@ char *replace_tilde(char *fname)
 	if (home == NULL)
 	    return "";
 	else {
-	    strcpy(fname1, home);
-	    strcat(fname1, fname + 1);
+	    snprintf(fname1, sizeof(fname1), "%s%s", home, fname + 1);
 	    return fname1;
 	}
     } else {
@@ -1259,11 +1264,12 @@ bool quit_with_save(void)
 	    ESCRST();
 	    switch (c) {
 	    case 'y':
-		if (strcmp(fname, "") != 0) {
-		    save_data(fname);
-		} else {
+		if (strcmp(fname, "") != 0)
+		    save_file();
+		else
 		    save_file_as();
-		}
+		if (modify_flag)	// canceled or can't write
+		    return false;
 		ESCCLS();
 		ESCMOVE(1, 1);
 		return true;
@@ -1289,11 +1295,13 @@ bool quit_with_save(void)
 
 void save_file()
 {
+    char *str;
+
     if (strcmp(fname, "") == 0) {
 	ESCMOVE(ed_footer, 1);
 	clear_status();
 	CHECK(addstr, "filename:  ");
-	strcpy(fname, replace_tilde(getname()));
+	str = getname();
 	if (cancel_flag) {
 	    cancel_flag = 0;
 	    clear_status();
@@ -1301,12 +1309,13 @@ void save_file()
 	    restore_cursol();
 	    return;
 	}
+	snprintf(fname, sizeof(fname), "%s", replace_tilde(str));
     }
-    save_data(fname);
-    ESCMOVE(ed_footer, 1);
-    ESCREV();
+    if (!save_data(fname)) {
+	status_message("can't write file");
+	return;
+    }
     clear_status();
-    ESCMOVE(ed_footer, 1);
     CHECK(addstr, "saved ");
     CHECK(addstr, fname);
     ESCRST();
@@ -1317,12 +1326,12 @@ void save_file()
 
 void save_file_as()
 {
-    char str1[SHORT_STR_MAX];
+    char str1[PATH_STR_MAX];
 
     ESCMOVE(ed_footer, 1);
     clear_status();
     CHECK(addstr, "filename:  ");
-    strcpy(str1, replace_tilde(getname()));
+    snprintf(str1, sizeof(str1), "%s", replace_tilde(getname()));
     if (cancel_flag) {
 	cancel_flag = 0;
 	clear_status();
@@ -1330,11 +1339,11 @@ void save_file_as()
 	restore_cursol();
 	return;
     }
-    save_data(str1);
-    ESCMOVE(ed_footer, 1);
-    ESCREV();
+    if (!save_data(str1)) {
+	status_message("can't write file");
+	return;
+    }
     clear_status();
-    ESCMOVE(ed_footer, 1);
     CHECK(addstr, "saved ");
     CHECK(addstr, str1);
     ESCRST();
@@ -1346,6 +1355,10 @@ void save_region()
 {
     char str1[SHORT_STR_MAX];
 
+    if (ed_clip_start == -1 || ed_clip_end - ed_clip_start >= COPY_SIZE) {
+	status_message(ed_clip_start == -1 ? "no mark" : "too many lines");
+	return;
+    }
     ESCMOVE(ed_footer, 1);
     clear_status();
     CHECK(addstr, "filename:  ");
@@ -1358,7 +1371,10 @@ void save_region()
 	return;
     }
     copy_selection();
-    save_copy(str1);
+    if (!save_copy(str1)) {
+	status_message("can't write file");
+	return;
+    }
     ed_copy_end = 0;
     ESCMOVE(ed_footer, 1);
     ESCREV();
@@ -1412,14 +1428,12 @@ void insert_file()
 	if (c == EOL) {
 	    row++;
 	    col = 0;
-	    if (row >= COPY_SIZE - 1) {
-		CHECK(printw, "row %d over max-row", row);
-	    }
+	    if (row >= COPY_SIZE - 1)
+		goto over;
 	} else {
 	    col++;
-	    if (col >= COL_SIZE) {
-		CHECK(printw, "column %d over max-column", col);
-	    }
+	    if (col >= COL_SIZE - 1)
+		goto over;
 	}
 	c = fgetc(port);
     }
@@ -1427,7 +1441,7 @@ void insert_file()
      *  this is a pen[EOF] -> this is a pen[EOL]
      */
     if (col != 0) {
-	ed_copy[ed_row][ed_col] = EOL;
+	ed_copy[row][col] = EOL;
 	row++;
     }
     ed_copy_end = row;
@@ -1437,25 +1451,28 @@ void insert_file()
     /* paste copy buffer to main buffer */
     paste_selection();
     ed_copy_end = 0;
+    ed_col = ed_col1 = 0;
     display_screen();
     restore_cursol();
     modify_flag = true;
+    return;
+
+  over:
+    fclose(port);
+    ed_copy_end = 0;
+    status_message("file is too large");
 }
 
 void load_file()
 {
     int i, j;
 
-    for (i = 0; i < ROW_SIZE; i++) {
-	for (j = 0; j < COL_SIZE; j++) {
-	    ed_data[i][j] = 0;
-	}
-    }
+    char *str;
 
     ESCMOVE(ed_footer, 1);
     clear_status();
     CHECK(addstr, "filename:  ");
-    strcpy(fname, replace_tilde(getname()));
+    str = getname();
     if (cancel_flag) {
 	cancel_flag = 0;
 	clear_status();
@@ -1463,6 +1480,12 @@ void load_file()
 	restore_cursol();
 	return;
     }
+    for (i = 0; i < ROW_SIZE; i++) {
+	for (j = 0; j < COL_SIZE; j++) {
+	    ed_data[i][j] = 0;
+	}
+    }
+    snprintf(fname, sizeof(fname), "%s", replace_tilde(str));
     load_data(fname);
     ESCCLS();
     display_header();
@@ -1498,6 +1521,11 @@ void search_next()
 	return;
     }
     pos = find_word(str1);
+    if (pos.row == ed_row && pos.col == ed_col) {	// already here
+	ed_col++;
+	pos = find_word(str1);
+	ed_col--;
+    }
     if (pos.row == -1) {
 	ESCREV();
 	ESCMOVE(ed_footer, 1);
@@ -1508,7 +1536,8 @@ void search_next()
 	return;
     }
     ed_row = pos.row;
-    ed_col = ed_col1 = pos.col;
+    ed_col = pos.col;
+    ed_col1 = terminal_col(ed_row, ed_col);
     ed_start = ed_row - ed_scroll / 2;
     if (ed_start < 0) {
 	ed_start = 0;
@@ -1547,7 +1576,8 @@ void search_prev()
 	return;
     }
     ed_row = pos.row;
-    ed_col = ed_col1 = pos.col;
+    ed_col = pos.col;
+    ed_col1 = terminal_col(ed_row, ed_col);
     ed_start = ed_row - ed_scroll / 2;
     if (ed_start < 0) {
 	ed_start = 0;
@@ -1590,7 +1620,8 @@ void transfer_word()
     pos = find_word(str1);
     while (pos.row != -1) {
 	ed_row = pos.row;
-	ed_col = ed_col1 = pos.col;
+	ed_col = pos.col;
+	ed_col1 = terminal_col(ed_row, ed_col);
 	ed_start = ed_row - ed_scroll / 2;
 	if (ed_start < 0) {
 	    ed_start = 0;
@@ -1608,12 +1639,17 @@ void transfer_word()
 	}
 	while (c != 'y' && c != 'n' && c != CTRL('G'));
 	if (c == 'y') {
-	    ed_row = pos.row;
-	    ed_col = ed_col1 = pos.col;
+	    if (find_eol(ed_row) + (int) strlen(str2) - (int) strlen(str1)
+		>= COL_SIZE) {
+		display_screen();
+		status_message("line is too long");
+		return;
+	    }
 	    replace_word(str1, str2);
+	    ed_col = pos.col + strlen(str2);
+	    ed_col1 = terminal_col(ed_row, ed_col);
 	    display_screen();
 	    modify_flag = true;
-	    ed_col++;
 	} else if (c == CTRL('G')) {
 	    clear_status();
 	    ESCRST();
@@ -1622,7 +1658,8 @@ void transfer_word()
 	    return;
 	} else {
 	    display_screen();
-	    ed_col++;
+	    ed_col = ed_col + strlen(str1);
+	    ed_col1 = terminal_col(ed_row, ed_col);
 	}
 	pos = find_word(str1);
     }
@@ -1680,7 +1717,7 @@ void completion()
 			break;
 		    }
 		    bad_candidate_selected =
-			i + k > ed_candidate_pt || i < 0 || c == RET;
+			i + k >= ed_candidate_pt || i < 0 || c == RET;
 		} else {
 		    ESCMOVE(ed_footer, 1);
 		    ESCREV();
@@ -1708,6 +1745,7 @@ void pageup()
     if (ed_start < 0)
 	ed_start = 0;
     ed_row = ed_start;
+    recalculate_col(ed_row, ed_col1);
     display_screen();
     restore_cursol();
 }
@@ -1716,7 +1754,7 @@ void home()
 {
     ed_row = 0;
     ed_start = 0;
-    recalculate_col(ed_row, ed_col);
+    recalculate_col(ed_row, ed_col1);
     display_screen();
     ESCMOVE(2, ed_col1 + LEFT_MARGIN);
 }
@@ -1726,7 +1764,7 @@ void end()
     ed_row = ed_end;
     if (ed_end > ed_scroll)
 	ed_start = ed_row - ed_middle;
-    recalculate_col(ed_row, ed_col);
+    recalculate_col(ed_row, ed_col1);
     display_screen();
     restore_cursol();
 }
@@ -1739,7 +1777,7 @@ void pagedn()
     if (ed_start > ed_end)
 	ed_start = ed_end - ed_scroll;
     ed_row = ed_start;
-    recalculate_col(ed_row, ed_col);
+    recalculate_col(ed_row, ed_col1);
     display_screen();
     restore_cursol();
 }
@@ -1781,9 +1819,9 @@ char *getname()
 	    cancel_flag = true;
 	    return (buf);
 	default:
-	    if (pos >= SHORT_STR_MAX)
+	    if (pos >= SHORT_STR_MAX - 1)
 		break;
-	    else if (c < 20)
+	    else if (c < 32 || c > 255)
 		break;
 	    buf[pos] = c;
 	    pos++;
@@ -1836,9 +1874,9 @@ char *getword1()
 	    cancel_flag = true;
 	    return (buf);
 	default:
-	    if (pos >= SHORT_STR_MAX)
+	    if (pos >= SHORT_STR_MAX - 1)
 		break;
-	    else if (c < 20)
+	    else if (c < 32 || c > 255)
 		break;
 	    buf[pos] = c;
 	    pos++;
@@ -1890,9 +1928,9 @@ char *getword2()
 	    cancel_flag = true;
 	    return (buf);
 	default:
-	    if (pos >= SHORT_STR_MAX)
+	    if (pos >= SHORT_STR_MAX - 1)
 		break;
-	    else if (c < 20)
+	    else if (c < 32 || c > 255)
 		break;
 	    buf[pos] = c;
 	    pos++;
@@ -1921,8 +1959,6 @@ bool edit_loop(void)
 {
     int c;
 
-    static int skip = 0;
-
     CHECK(refresh);
     c = getch1();
     switch (c) {
@@ -1948,6 +1984,7 @@ bool edit_loop(void)
 	line_begin();
 	break;
     case CTRL('E'):
+    case CTRL('J'):
 	line_end();
 	break;
     case CTRL('K'):
@@ -1985,6 +2022,7 @@ bool edit_loop(void)
 		insert_file();
 		return false;
 	    case CTRL('P'):
+	    case CTRL('L'):
 		save_region();
 		return false;
 	    case CTRL('Z'):
@@ -2083,6 +2121,14 @@ bool edit_loop(void)
 	    }
 	}
 	break;
+    case KEY_RESIZE:
+	ed_scroll = LINES - 3;
+	ed_footer = LINES;
+	ed_middle = LINES / 2;
+	ESCCLS();
+	display_header();
+	redisplay_screen();
+	break;
     case KEY_UP:
 	up();
 	break;
@@ -2127,47 +2173,39 @@ bool edit_loop(void)
 	tab_key();
 	break;
     default:
-	if (ed_col >= COL_SIZE)
-	    break;
-	ESCCLSLA();
-	restore_paren();
-	restore_bracket();
-	if (ed_ins)
-	    insert_col();
-	ed_data[ed_row][ed_col] = c;
-	ESCMOVE(ed_row + TOP_MARGIN - ed_start, 1);
-	display_line(ed_row);
-	emphasis_lparen();
-	emphasis_rparen();
-	emphasis_lbracket();
-	emphasis_rbracket();
-	ed_col++;
-	if (isUni1(c) && skip == 0) {
-	    ed_col1++;
-	    skip = 0;
-	} else if (isUni2(c) && skip == 0) {
-	    ed_col1++;
-	    skip = 1;
-	} else if (isUni4(c) && skip == 0) {
-	    ed_col1++;
-	    skip = 3;
-	} else if (isUni3(c) && skip == 0) {
-	    int unicode;
-	    unicode = utf8_to_ucs4(ed_row, ed_col);
-	    // in Tai language combination character has no space in display.
-	    // Thus not increate ed_col1
-	    if ((unicode >= 0x0E31 && unicode <= 0x0E3A)
-		|| (unicode >= 0x0E47 && unicode <= 0x0E4E)) {
-		skip = 2;
-	    } else {
-		ed_col1++;
-		skip = 2;
+	{
+	    int i, n;
+	    char mb[4];
+
+	    if (c < ' ' || c > 0xff)	// control or function key
+		break;
+	    n = isUni1(c) ? 1 : isUni2(c) ? 2 : isUni3(c) ? 3 : isUni4(c) ? 4 : 0;
+	    if (n == 0)
+		break;
+	    mb[0] = c;
+	    for (i = 1; i < n; i++)
+		mb[i] = getch1();
+	    if (find_eol(ed_row) + n >= COL_SIZE)	// line is full
+		break;
+	    ESCCLSLA();
+	    restore_paren();
+	    restore_bracket();
+	    if (!ed_ins && ed_data[ed_row][ed_col] != EOL
+		&& ed_data[ed_row][ed_col] != 0)
+		delete_char();
+	    for (i = n - 1; i >= 0; i--) {
+		insert_col();
+		ed_data[ed_row][ed_col] = mb[i];
 	    }
+	    ESCMOVE(ed_row + TOP_MARGIN - ed_start, 1);
+	    display_line(ed_row);
+	    emphasis_lparen();
+	    emphasis_rparen();
+	    emphasis_lbracket();
+	    emphasis_rbracket();
+	    ed_col1 = ed_col1 + increase_terminal(ed_row, ed_col);
+	    ed_col = ed_col + n;
 	}
-
-	if (skip > 0)
-	    skip--;
-
 	restore_cursol();
 	modify_flag = true;
     }
@@ -2380,7 +2418,7 @@ void display_line(int line)
 		col1 = col1 + increase_terminal(line, col);
 		col = col + increase_buffer(line, col);
 
-		if (ed_data[line][col - 2] == '*' &&
+		if (col >= 2 && ed_data[line][col - 2] == '*' &&
 		    ed_data[line][col - 1] == '/') {
 		    ed_incomment = -1;
 		    ESCRST();
@@ -2591,7 +2629,7 @@ void display_line(int line)
 		    CHECK(addch, ed_data[line][col]);
 		    col++;
 		    col1++;
-		    if (ed_data[line][col - 2] == '*' &&
+		    if (col >= 2 && ed_data[line][col - 2] == '*' &&
 			ed_data[line][col - 1] == '/') {
 			ed_incomment = -1;
 			ESCRST();
@@ -2601,6 +2639,12 @@ void display_line(int line)
 		}
 		break;
 	    case HIGHLIGHT_NONE:
+		if (token_length == 0) {	// other character
+		    int uc = (unsigned char) ed_data[line][col];
+		    CHECK(addch, (uc < ' ' || uc >= DEL) ? '?' : uc);
+		    col++;
+		    col1++;
+		}
 		while (((ed_col1 < turn && col1 < turn)
 			|| (ed_col1 >= turn && col < COL_SIZE))
 		       && token_length > 0) {
@@ -2681,6 +2725,8 @@ void delete_char(void)
 	i++;
     }
     ed_data[ed_row][i] = 0;
+    while (++i < COL_SIZE && ed_data[ed_row][i] != 0)
+	ed_data[ed_row][i] = 0;
 }
 
 
@@ -2709,7 +2755,11 @@ void insert_row()
 	ed_data[ed_row + 1][k] = ed_data[ed_row][j];
 	k++;
     }
+    for (; k < COL_SIZE; k++)
+	ed_data[ed_row + 1][k] = 0;
     ed_data[ed_row][ed_col] = EOL;
+    for (j = ed_col + 1; j < COL_SIZE; j++)
+	ed_data[ed_row][j] = 0;
 }
 
 void delete_row()
@@ -2730,6 +2780,8 @@ void delete_row()
 	    ed_data[i][j] = ed_data[i + 1][j];
 	}
     }
+    for (j = 0; j < COL_SIZE; j++)
+	ed_data[ed_end][j] = 0;
     ed_row--;
     ed_end--;
     ed_col = l;
@@ -2763,19 +2815,10 @@ int find_eol1(int row)
 	return (-1);
     col = col1 = 0;
     while (col < COL_SIZE) {
-	if (ed_data[row][col] == EOL)
+	if (ed_data[row][col] == EOL || ed_data[row][col] == 0)
 	    return (col1);
-	else if (isUni1(ed_data[row][col])) {
-	    col++;
-	    col1++;
-	} else {
-	    if (isUni3(ed_data[row][col]))
-		col1 = col1 + 2;
-	    else
-		col1++;
-
-	    col = col + increase_buffer(row, col);
-	}
+	col1 = col1 + increase_terminal(row, col);
+	col = col + increase_buffer(row, col);
     }
 
     return (-1);
@@ -2832,7 +2875,7 @@ struct position find_lparen(int bias)
 	else if (ed_data[row][col] == '('
 		 && !(col > 0 && ed_data[row][col - 1] == '\\'))
 	    nest--;
-	else if (ed_data[row][col] == '$') {
+	else if (ed_data[row][col] == '$' && col > 0) {
 	    col--;
 	    col1--;
 	    while (ed_data[row][col] != '$' && col > 0) {
@@ -2844,7 +2887,7 @@ struct position find_lparen(int bias)
 
 	if (col == 0) {
 	    row--;
-	    if (row > 0) {
+	    if (row >= 0) {
 		col = find_eol(row);
 		col1 = find_eol1(row);
 	    }
@@ -2877,7 +2920,7 @@ struct position find_rparen(int bias)
     if (limit > ed_end)
 	limit = ed_end;
 
-    while (row < limit) {
+    while (row <= limit) {
 	if (ed_data[row][col] == ')'
 	    && !(col > 0 && ed_data[row][col - 1] == '\\') && nest == 0)
 	    break;
@@ -2898,7 +2941,7 @@ struct position find_rparen(int bias)
 	}
 
 
-	if (ed_data[row][col] == EOL) {
+	if (ed_data[row][col] == EOL || ed_data[row][col] == 0) {
 	    row++;
 	    col = col1 = 0;
 	} else {
@@ -2906,7 +2949,7 @@ struct position find_rparen(int bias)
 	    col = col + increase_buffer(row, col);
 	}
     }
-    if (row < limit) {
+    if (row <= limit) {
 	pos.row = row;
 	pos.col = col1;
     } else {
@@ -2950,7 +2993,7 @@ struct position find_lbracket(int bias)
 	else if (ed_data[row][col] == '['
 		 && !(col > 0 && ed_data[row][col - 1] == '\\'))
 	    nest--;
-	else if (ed_data[row][col] == '$') {
+	else if (ed_data[row][col] == '$' && col > 0) {
 	    col--;
 	    col1--;
 	    while (ed_data[row][col] != '$' && col > 0) {
@@ -2962,7 +3005,7 @@ struct position find_lbracket(int bias)
 
 	if (col == 0) {
 	    row--;
-	    if (row > 0) {
+	    if (row >= 0) {
 		col = find_eol(row);
 		col1 = find_eol1(row);
 	    }
@@ -2995,7 +3038,7 @@ struct position find_rbracket(int bias)
     if (limit > ed_end)
 	limit = ed_end;
 
-    while (row < limit) {
+    while (row <= limit) {
 	if (ed_data[row][col] == ']'
 	    && !(col > 0 && ed_data[row][col - 1] == '\\') && nest == 0)
 	    break;
@@ -3016,7 +3059,7 @@ struct position find_rbracket(int bias)
 	}
 
 
-	if (ed_data[row][col] == EOL) {
+	if (ed_data[row][col] == EOL || ed_data[row][col] == 0) {
 	    row++;
 	    col = col1 = 0;
 	} else {
@@ -3024,7 +3067,7 @@ struct position find_rbracket(int bias)
 	    col = col + increase_buffer(row, col);
 	}
     }
-    if (row < limit) {
+    if (row <= limit) {
 	pos.row = row;
 	pos.col = col1;
     } else {
@@ -3039,24 +3082,24 @@ void restore_paren()
 {
     if (ed_lparen_row != -1 && ed_lparen_row >= ed_start
 	&& ed_lparen_row <= ed_start + ed_scroll) {
-	if (ed_lparen_col <= COLS - 1 - LEFT_MARGIN)
+	if (ed_lparen_col < TURN)
 	    ESCMOVE(ed_lparen_row + TOP_MARGIN - ed_start,
 		    ed_lparen_col + LEFT_MARGIN);
 	else
 	    ESCMOVE(ed_lparen_row + TOP_MARGIN - ed_start,
-		    ed_lparen_col - COLS + LEFT_MARGIN);
+		    ed_lparen_col - TURN + LEFT_MARGIN);
 	ESCBORG();
 	CHECK(addch, '(');
 	ed_lparen_row = -1;
     }
     if (ed_rparen_row != -1 && ed_rparen_row >= ed_start
 	&& ed_rparen_row <= ed_start + ed_scroll) {
-	if (ed_rparen_col <= COLS - 1 - LEFT_MARGIN)
+	if (ed_rparen_col < TURN)
 	    ESCMOVE(ed_rparen_row + TOP_MARGIN - ed_start,
 		    ed_rparen_col + LEFT_MARGIN);
 	else
 	    ESCMOVE(ed_rparen_row + TOP_MARGIN - ed_start,
-		    ed_rparen_col - COLS + LEFT_MARGIN);
+		    ed_rparen_col - TURN + LEFT_MARGIN);
 	ESCBORG();
 	CHECK(addch, ')');
 	ed_rparen_row = -1;
@@ -3067,24 +3110,24 @@ void restore_bracket()
 {
     if (ed_lbracket_row != -1 && ed_lbracket_row >= ed_start
 	&& ed_lbracket_row <= ed_start + ed_scroll) {
-	if (ed_lbracket_col <= COLS - 1 - LEFT_MARGIN)
+	if (ed_lbracket_col < TURN)
 	    ESCMOVE(ed_lbracket_row + TOP_MARGIN - ed_start,
 		    ed_lbracket_col + LEFT_MARGIN);
 	else
 	    ESCMOVE(ed_lbracket_row + TOP_MARGIN - ed_start,
-		    ed_lbracket_col - COLS + LEFT_MARGIN);
+		    ed_lbracket_col - TURN + LEFT_MARGIN);
 	ESCBORG();
 	CHECK(addch, '[');
 	ed_lbracket_row = -1;
     }
     if (ed_rbracket_row != -1 && ed_rbracket_row >= ed_start
 	&& ed_rbracket_row <= ed_start + ed_scroll) {
-	if (ed_rbracket_col <= COLS - 1 - LEFT_MARGIN)
+	if (ed_rbracket_col < TURN)
 	    ESCMOVE(ed_rbracket_row + TOP_MARGIN - ed_start,
 		    ed_rbracket_col + LEFT_MARGIN);
 	else
 	    ESCMOVE(ed_rbracket_row + TOP_MARGIN - ed_start,
-		    ed_rbracket_col - COLS + LEFT_MARGIN);
+		    ed_rbracket_col - TURN + LEFT_MARGIN);
 	ESCBORG();
 	CHECK(addch, ']');
 	ed_rbracket_row = -1;
@@ -3100,8 +3143,7 @@ void emphasis_lparen()
 	return;
 
     pos = find_lparen(1);
-    if (ed_col <= COLS - 1 - LEFT_MARGIN
-	&& pos.col <= COLS - 1 - LEFT_MARGIN) {
+    if (ed_col1 < TURN && pos.col < TURN) {
 	if (pos.row != -1) {
 	    ESCMOVE(ed_row + TOP_MARGIN - ed_start, ed_col1 + LEFT_MARGIN);
 	    ESCBCYAN();
@@ -3120,16 +3162,17 @@ void emphasis_lparen()
 	    ESCBORG();
 	}
 	restore_cursol();
-    } else if (ed_col >= COLS && pos.col >= COLS) {
+    } else if (ed_col1 >= TURN && pos.col >= TURN
+	       && ed_col1 <= 2 * TURN && pos.col <= 2 * TURN) {
 	if (pos.row != -1) {
 	    ESCMOVE(ed_row + TOP_MARGIN - ed_start,
-		    ed_col1 - COLS + LEFT_MARGIN);
+		    ed_col1 - TURN + LEFT_MARGIN);
 	    ESCBCYAN();
 	    CHECK(addch, ')');
 	    ESCBORG();
 	    if (pos.row >= ed_start) {
 		ESCMOVE(pos.row + TOP_MARGIN - ed_start,
-			pos.col - COLS + LEFT_MARGIN);
+			pos.col - TURN + LEFT_MARGIN);
 		ESCBCYAN();
 		CHECK(addch, '(');
 	    }
@@ -3151,8 +3194,7 @@ void emphasis_rparen()
 	return;
 
     pos = find_rparen(1);
-    if (ed_col <= COLS - 1 - LEFT_MARGIN
-	&& pos.col <= COLS - 1 - LEFT_MARGIN) {
+    if (ed_col1 < TURN && pos.col < TURN) {
 	if (pos.row != -1) {
 	    ESCMOVE(ed_row + TOP_MARGIN - ed_start, ed_col1 + LEFT_MARGIN);
 	    ESCBCYAN();
@@ -3171,16 +3213,17 @@ void emphasis_rparen()
 	    ESCBORG();
 	}
 	restore_cursol();
-    } else if (ed_col >= COLS && pos.col >= COLS) {
+    } else if (ed_col1 >= TURN && pos.col >= TURN
+	       && ed_col1 <= 2 * TURN && pos.col <= 2 * TURN) {
 	if (pos.row != -1) {
 	    ESCMOVE(ed_row + TOP_MARGIN - ed_start,
-		    ed_col1 - COLS + LEFT_MARGIN);
+		    ed_col1 - TURN + LEFT_MARGIN);
 	    ESCBCYAN();
 	    CHECK(addch, '(');
 	    ESCBORG();
 	    if (pos.row <= ed_start + ed_scroll) {
 		ESCMOVE(pos.row + TOP_MARGIN - ed_start,
-			pos.col - COLS + LEFT_MARGIN);
+			pos.col - TURN + LEFT_MARGIN);
 		ESCBCYAN();
 		CHECK(addch, ')');
 	    }
@@ -3203,8 +3246,7 @@ void emphasis_lbracket()
 	return;
 
     pos = find_lbracket(1);
-    if (ed_col <= COLS - 1 - LEFT_MARGIN
-	&& pos.col <= COLS - 1 - LEFT_MARGIN) {
+    if (ed_col1 < TURN && pos.col < TURN) {
 	if (pos.row != -1) {
 	    ESCMOVE(ed_row + TOP_MARGIN - ed_start, ed_col1 + LEFT_MARGIN);
 	    ESCBCYAN();
@@ -3223,16 +3265,17 @@ void emphasis_lbracket()
 	    ESCBORG();
 	}
 	restore_cursol();
-    } else if (ed_col >= COLS && pos.col >= COLS) {
+    } else if (ed_col1 >= TURN && pos.col >= TURN
+	       && ed_col1 <= 2 * TURN && pos.col <= 2 * TURN) {
 	if (pos.row != -1) {
 	    ESCMOVE(ed_row + TOP_MARGIN - ed_start,
-		    ed_col1 - COLS + LEFT_MARGIN);
+		    ed_col1 - TURN + LEFT_MARGIN);
 	    ESCBCYAN();
 	    CHECK(addch, ']');
 	    ESCBORG();
 	    if (pos.row >= ed_start) {
 		ESCMOVE(pos.row + TOP_MARGIN - ed_start,
-			pos.col - COLS + LEFT_MARGIN);
+			pos.col - TURN + LEFT_MARGIN);
 		ESCBCYAN();
 		CHECK(addch, '[');
 	    }
@@ -3254,8 +3297,7 @@ void emphasis_rbracket()
 	return;
 
     pos = find_rbracket(1);
-    if (ed_col <= COLS - 1 - LEFT_MARGIN
-	&& pos.col <= COLS - 1 - LEFT_MARGIN) {
+    if (ed_col1 < TURN && pos.col < TURN) {
 	if (pos.row != -1) {
 	    ESCMOVE(ed_row + TOP_MARGIN - ed_start, ed_col1 + LEFT_MARGIN);
 	    ESCBCYAN();
@@ -3274,16 +3316,17 @@ void emphasis_rbracket()
 	    ESCBORG();
 	}
 	restore_cursol();
-    } else if (ed_col >= COLS && pos.col >= COLS) {
+    } else if (ed_col1 >= TURN && pos.col >= TURN
+	       && ed_col1 <= 2 * TURN && pos.col <= 2 * TURN) {
 	if (pos.row != -1) {
 	    ESCMOVE(ed_row + TOP_MARGIN - ed_start,
-		    ed_col1 - COLS + LEFT_MARGIN);
+		    ed_col1 - TURN + LEFT_MARGIN);
 	    ESCBCYAN();
 	    CHECK(addch, '[');
 	    ESCBORG();
 	    if (pos.row <= ed_start + ed_scroll) {
 		ESCMOVE(pos.row + TOP_MARGIN - ed_start,
-			pos.col - COLS + LEFT_MARGIN);
+			pos.col - TURN + LEFT_MARGIN);
 		ESCBCYAN();
 		CHECK(addch, ']');
 	    }
@@ -3300,7 +3343,7 @@ void emphasis_rbracket()
 
 void softtabs(int n)
 {
-    while (n > 0) {
+    while (n > 0 && find_eol(ed_row) < COL_SIZE - 1) {
 	insert_col();
 	ed_data[ed_row][ed_col] = ' ';
 	ed_col++;
@@ -3310,44 +3353,36 @@ void softtabs(int n)
 }
 
 
-void save_data(char *fname)
+bool save_data(char *fname)
 {
     int row, col;
+    FILE *port = fopen(fname, "w");
 
+    if (port == NULL)
+	return false;
     /* 
      * If the final line does not end with a newline, 
      * a newline will be inserted before saving.
      */
-    col = 0;
-    while (ed_data[ed_end][col] != 0) {
-	if (ed_data[ed_end][col] == EOL)
-	    goto exit;
-	col++;
+    for (row = 0; row <= ed_end; row++) {
+	for (col = 0; col < COL_SIZE; col++) {
+	    if (ed_data[row][col] == 0 || ed_data[row][col] == EOL)
+		break;
+	    fputc(ed_data[row][col], port);
+	}
+	if (row < ed_end || col > 0 || ed_data[row][0] == EOL)
+	    fputc(EOL, port);
     }
-    if (col != 0) {
-	ed_data[ed_end][col] = EOL;
-	ed_end++;
-    }
-
-
-  exit:
-    {
-	FILE *port = fopen(fname, "w");
-	for (row = 0; row < ed_end; row++)
-	    for (col = 0; col < COL_SIZE; col++) {
-		fputc(ed_data[row][col], port);
-		if (ed_data[row][col] == EOL)
-		    break;
-	    }
-	fclose(port);
-    }
+    return (fclose(port) == 0);
 }
 
-void save_copy(char *fname)
+bool save_copy(char *fname)
 {
     int row, col;
 
     FILE *port = fopen(fname, "w");
+    if (port == NULL)
+	return false;
     for (row = 0; row < ed_copy_end; row++) {
 	for (col = 0; col < COL_SIZE; col++) {
 	    fputc(ed_copy[row][col], port);
@@ -3355,8 +3390,7 @@ void save_copy(char *fname)
 		break;
 	}
     }
-    fputc(EOL, port);
-    fclose(port);
+    return (fclose(port) == 0);
 }
 
 void load_data(char *fname)
@@ -3386,12 +3420,12 @@ void load_data(char *fname)
 	    if (c == EOL) {
 		ed_row++;
 		ed_col = ed_col1 = 0;
-		if (ed_row > ROW_SIZE)
-		    printf("row %d over max-row", ed_row);
+		if (ed_row >= ROW_SIZE)
+		    errw("file has too many lines (max 4999)");
 	    } else {
 		ed_col++;
-		if (ed_col > COL_SIZE)
-		    printf("column %d over max-column", ed_col);
+		if (ed_col >= COL_SIZE)
+		    errw("line is too long (max 255 bytes)");
 	    }
 	    c = fgetc(port);
 	}
@@ -3471,13 +3505,16 @@ void copy_selection()
 {
     int i, j, k;
 
-    if (ed_clip_end - ed_clip_start > COPY_SIZE)
+    if (ed_clip_start < 0 || ed_clip_end - ed_clip_start >= COPY_SIZE)
 	return;
 
     j = 0;
     for (i = ed_clip_start; i <= ed_clip_end; i++) {
-	for (k = 0; k < COLS; k++)
+	for (k = 0; k < COL_SIZE; k++)
 	    ed_copy[j][k] = ed_data[i][k];
+	k = find_eol(i);	// last line may have no EOL
+	if (k != -1)
+	    ed_copy[j][k] = EOL;
 	j++;
     }
     ed_copy_end = j;
@@ -3489,7 +3526,7 @@ void paste_selection()
 
     if (ed_copy_end == 0)
 	return;
-    if (ed_end + ed_copy_end > ROW_SIZE) {
+    if (ed_end + ed_copy_end >= ROW_SIZE) {
 	clear_status();
 	ESCMOVE(ed_footer, 1);
 	ESCREV();
@@ -3505,7 +3542,6 @@ void paste_selection()
 	}
     }
     ed_end = ed_end + ed_copy_end;
-    ed_data[ed_end][0] = EOL;
 
     k = ed_row;
     for (i = 0; i < ed_copy_end; i++) {
@@ -3526,11 +3562,13 @@ void delete_selection()
     k = ed_clip_end - ed_clip_start + 1;
     for (i = ed_clip_start; i <= ed_end; i++) {
 	for (j = 0; j < COL_SIZE; j++) {
-	    ed_data[i][j] = ed_data[i + k][j];
+	    ed_data[i][j] = (i + k <= ed_end) ? ed_data[i + k][j] : 0;
 	}
     }
-    ed_end = ed_end - k;
-    ed_data[ed_end][0] = EOL;
+    if (ed_clip_end >= ed_end)
+	ed_end = ed_clip_start;	// the last line was deleted
+    else
+	ed_end = ed_end - k;
 }
 
 int isatomch(char c)
@@ -3603,25 +3641,21 @@ enum HighlightToken check_token(int row, int col)
     return maybe_match(str);
 }
 
+static bool is_fragment_char(char c)
+{
+    return (c > ' ' && c != DEL && c != '(' && c != ')' && c != ',' && c != ';');
+}
+
 char *get_fragment()
 {
-    static char str[TOKEN_MAX];
+    static char str[COL_SIZE + 1];
     int col, pos;
 
-    col = ed_col - 1;
-    while (col >= 0 &&
-	   ed_data[ed_row][col] != ' ' &&
-	   ed_data[ed_row][col] != '(' &&
-	   ed_data[ed_row][col] != ')' &&
-	   ed_data[ed_row][col] != ',' && ed_data[ed_row][col] != ';') {
+    col = ed_col;
+    while (col > 0 && is_fragment_char(ed_data[ed_row][col - 1]))
 	col--;
-    }
-    col++;
     pos = 0;
-    while (ed_data[ed_row][col] != ' ' &&
-	   ed_data[ed_row][col] != '(' &&
-	   ed_data[ed_row][col] != ',' &&
-	   ed_data[ed_row][col] != ';' && ed_data[ed_row][col] >= ' ') {
+    while (col < COL_SIZE && is_fragment_char(ed_data[ed_row][col])) {
 	str[pos] = ed_data[ed_row][col];
 	col++;
 	pos++;
@@ -3648,10 +3682,18 @@ void replace_fragment(const char *newstr)
     oldstr = get_fragment();
     m = strlen(oldstr);
     n = strlen(newstr);
+    if (find_eol(ed_row) - m + n >= COL_SIZE)
+	return;
+    // go to end of fragment
+    while (is_fragment_char(ed_data[ed_row][ed_col])) {
+	ed_col++;
+	ed_col1++;
+    }
     while (m > 0) {
 	backspace();
 	m--;
     }
+    modify_flag = true;
     while (n > 0) {
 	insert_col();
 	ed_data[ed_row][ed_col] = *newstr;
@@ -3698,31 +3740,21 @@ struct position find_word(const char *word)
 
 struct position find_word_back(const char *word)
 {
-    int i, j, k, len;
+    int i, j, len;
     struct position pos;
-    const char *word1;
 
-    i = ed_row;
-    j = ed_col;
-    word1 = word;
     len = strlen(word);
-    while (i >= 0) {
-	while (j < COL_SIZE && ed_data[i][j] != NUL) {
-	    k = j;
-	    while (k < j + len && ed_data[i][k] == *word) {
-		word++;
-		k++;
-	    }
-	    if (k >= j + len) {
+    j = ed_col - 1;
+    for (i = ed_row; i >= 0; i--) {
+	for (; j >= 0; j--) {
+	    if (strncmp(&ed_data[i][j], word, len) == 0) {
 		pos.row = i;
 		pos.col = j;
 		return (pos);
 	    }
-	    j++;
-	    word = word1;
 	}
-	i--;
-	j = 0;
+	if (i > 0)
+	    j = find_eol(i - 1);
     }
     // can't find word
     pos.row = -1;
@@ -3730,6 +3762,15 @@ struct position find_word_back(const char *word)
     return (pos);
 }
 
+/* position of terminal from position of buffer */
+int terminal_col(int row, int col)
+{
+    int i, col1;
+
+    for (i = col1 = 0; i < col; i = i + increase_buffer(row, i))
+	col1 = col1 + increase_terminal(row, i);
+    return (col1);
+}
 
 void replace_word(const char *str1, const char *str2)
 {
@@ -3751,7 +3792,7 @@ void replace_word(const char *str1, const char *str2)
 	    ed_data[ed_row][i - j] = ed_data[ed_row][i];
 	    i++;
 	}
-	ed_data[ed_row][i] = NUL;
+	ed_data[ed_row][i - j] = NUL;
 
 	for (i = 0; i < len2; i++) {
 	    ed_data[ed_row][ed_col + i] = *str2;
@@ -3791,8 +3832,8 @@ static const char *predicates_data[] = {
     "ansi_cuf",
     "ansi_cuf(N)",
     "Move the cursor forward N digits.",
-    "ansi_sub",
-    "ansi_sub(N)",
+    "ansi_cub",
+    "ansi_cub(N)",
     "Move the cursor back N digits.",
     "ansi_cpr",
     "ansi_cpr(Row,Col)",
@@ -4124,7 +4165,7 @@ static const char *predicates_data[] = {
     ";",
     ";",
     "Represents the separation between goals. Disjunction (OR).",
-    ">",
+    "<",
     "E1 < E2",
     "Checks if the value of `E1` is less than the value of `E2`.",
     "=",
@@ -4247,11 +4288,6 @@ static const char *predicates_data1[] = {
     "get_byte",
     "get_byte(X)/get_byte(Stream,X)",
     "Get byte X from stream.",
-    "put_char/",
-    "put_char(X)/put_char(Stream,X)",
-    "Get byte X from stream.",
-    "get_byte(X)/get_byte(Stream,X)",
-    "Get byte X from stream",
     "peek_code",
     "peek_code(X)/peek_code(Stream,X)",
     "Peek code X from stream",
@@ -4268,7 +4304,6 @@ static const char *predicates_data1[] = {
     "catch(Goal,Tag,Cont)",
     "Call Goal ,catch data from throw and call Cont",
     "throw",
-    "Throw to tag point",
     "throw(Tag)",
     "Throw to tag point",
     "unify_with_occurs_check",

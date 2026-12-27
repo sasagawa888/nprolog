@@ -113,7 +113,8 @@ int b_n_filename(int arglist, int rest, int th)
 int b_n_atom_convert(int arglist, int rest, int th)
 {
     int n, arg1, arg2, pos1;
-    char str1[ATOMSIZE], str2[ATOMSIZE], str3[ATOMSIZE], str4[ATOMSIZE];
+    char str1[ATOMSIZE], str2[ATOMSIZE], str3[ATOMSIZE],
+	str4[ATOMSIZE * 12];
     //   str1=input   str2=unicode-buffer str3=usc4-buffer str4 = output-string 
     n = length(arglist);
     if (n == 2) {
@@ -122,7 +123,7 @@ int b_n_atom_convert(int arglist, int rest, int th)
 
 	strcpy(str1, GET_NAME(arg1));
 	pos1 = 0;
-	memset(str4, NUL, ATOMSIZE);
+	memset(str4, NUL, sizeof(str4));
 
 	while (str1[pos1] != NUL) {
 	    if (str1[pos1] == ':') {
@@ -628,11 +629,13 @@ int b_n_error(int arglist, int rest, int th)
 	arg2 = cadr(arglist);
 
 	int ret1 = setjmp(buf1);
+	stack_limit = stack_limit_save;
+	wp_margin = WPMARGIN;
 
 
 	if (ret1 == 0) {
 	    check_flag = 1;
-	    prove_all(arg1, sp[th], th);
+	    prove_goal(arg1, th);
 	    check_flag = 0;
 	    printf("Not error: ");
 	    print(arg1);
@@ -942,12 +945,14 @@ int b_heapdump(int arglist, int rest, int th)
 	    exception(NOT_INT, ind, arg1, th);
 	if (!integerp(arg2))
 	    exception(NOT_INT, ind, arg2, th);
-	if (greaterp(arg1, arg2))
+	if (greaterp(arg1, arg2) || GET_INT(arg1) < 0
+	    || GET_INT(arg2) >= HEAPSIZE)
 	    exception(ILLEGAL_ARGS, ind, wlist2(arg1, arg2, th), th);
 
 	heapdump(get_int(arg1), get_int(arg2));
 	return (prove_all(rest, sp[th], th));
     }
+    exception(ARITY_ERR, ind, arglist, th);
     return (NO);
 }
 
@@ -975,7 +980,7 @@ int b_n_before_cut(int arglist, int rest, int th)
 	arg1 = car(arglist);
 	arg2 = cadr(arglist);
 	if (has_cut_p(arg1)) {
-	    unify(arg2, before_cut(arg1), th);
+	    unify(arg2, before_cut(arg1, th), th);
 	    return (prove_all(rest, sp[th], th));
 	} else
 	    return (NO);
@@ -1086,9 +1091,9 @@ int b_pwm_set_mode(int arglist, int rest, int th)
     if (n == 1) {
 	arg1 = car(arglist);
 
-	if (arg1 == makeconst("pwm_mode_ms"))
+	if (eqlp(arg1, makeconst("pwm_mode_ms")))
 	    pwmSetMode(PWM_MODE_MS);
-	else if (arg1 == makeconst("pwm_mode_bal"))
+	else if (eqlp(arg1, makeconst("pwm_mode_bal")))
 	    pwmSetMode(PWM_MODE_BAL);
 	else
 	    exception(ILLEGAL_ARGS, ind, arg1, th);
@@ -1151,11 +1156,11 @@ int b_pin_mode(int arglist, int rest, int th)
 	    exception(NOT_INT, ind, arg1, th);
 
 	x = GET_INT(arg1);
-	if (arg2 == makeconst("intput"))
+	if (eqlp(arg2, makeconst("intput")))
 	    pinMode(x, INPUT);
-	else if (arg2 == makeconst("output"))
+	else if (eqlp(arg2, makeconst("output")))
 	    pinMode(x, OUTPUT);
-	else if (arg2 == makeconst("pwm_output"))
+	else if (eqlp(arg2, makeconst("pwm_output")))
 	    pinMode(x, PWM_OUTPUT);
 	else
 	    exception(ILLEGAL_ARGS, ind, arg2, th);
@@ -1931,12 +1936,11 @@ int b_gr_rect(int arglist, int rest, int th)
 	else if (eqlp(arg6, makeconst("fill")))
 	    fb_draw_rect(GET_INT(arg1), GET_INT(arg2), GET_INT(arg3),
 			 GET_INT(arg4), color_to_number(arg5), 1);
+	return (prove_all(rest, sp[th], th));
     } else if (n == 6) {
 	arg6 = car(cdr(cddr(cddr(arglist))));
 	goto gr_rect;
     }
-
-    return (prove_all(rest, sp[th], th));
     exception(ARITY_ERR, ind, arglist, th);
     return (NO);
 }
@@ -1976,17 +1980,16 @@ int b_gr_line(int arglist, int rest, int th)
 
 int make_const_var(int x)
 {
-    char str[64];
+    char str[STRSIZE + 8];
 
-    if (variablep(x))
-	return (makeconst(GET_NAME(x)));
-    else if (alpha_variable_p(x)) {
-	memset(str, 0, 64);
-	sprintf(str, "%d", x);
+    // "%V" is not to be same as user's atom. e.g. subsumes_term('X',X)
+    if (alpha_variable_p(x)) {
+	snprintf(str, sizeof(str), "%%V%d", x);
 	return (makeconst(str));
-    } else if (anonymousp(x))
-	return (makeconst(GET_NAME(x)));
-    else
+    } else if (variablep(x) || anonymousp(x)) {
+	snprintf(str, sizeof(str), "%%V%s", GET_NAME(x));
+	return (makeconst(str));
+    } else
 	return x;
 
 }
@@ -2050,8 +2053,9 @@ int b_subsumes_term(int arglist, int rest, int th)
 	if (unify(arg1, arg2, th) == YES) {
 	    unbind(save, th);
 	    return (prove_all(rest, sp[th], th));
-	} else
-	    return NO;
+	}
+	unbind(save, th);
+	return (NO);
     }
     exception(ARITY_ERR, ind, arglist, th);
     return (NO);

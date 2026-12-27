@@ -1,3 +1,4 @@
+#include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
 #include "npl.h"
@@ -89,7 +90,12 @@ int wcons(int car, int cdr, int th)
 
     addr = wp[th];
     wp[th]++;
-    if (wp[th] >= wp_max[th]) {
+    if (wp[th] >= wp_max[th] - wp_margin) {
+	if (wp_margin == 0) {	// error in error
+	    printf("Resource error: working area is full\n");
+	    exit(EXIT_FAILURE);
+	}
+	wp_margin = 0;		// use margin to make error term
 	exception(RESOURCE_ERR, NIL, makestr("wcons "), th);
     }
     SET_TAG(addr, STRUCT);
@@ -194,75 +200,167 @@ int length(int addr)
 
 
 
-int atom_length(int addr)
+// take one character from text. out is the character as it is in text.
+// escape sequence \\n \\\\ \\x3042\\ is one character
+int get_text_char(const char *str, int *pos, char *out)
 {
-    char str[STRSIZE], c;
-    int pos, n;
+    int i, n, code;
+    char *e;
+    unsigned char c;
 
-    strcpy(str, GET_NAME(addr));
-    if (strlen(GET_NAME(addr)) == 2 && str[0] == '\\')
-	return (1);
-
-    pos = 0;
-    n = 0;
-    c = str[pos];
-    while (c != NUL) {
-	if (c == '\\') {
-	    n++;
-	    pos = pos + 2;
-	} else if (isUni2(c)) {
-	    n++;
-	    pos = pos + 2;
-	} else if (isUni3(c)) {
-	    n++;
-	    pos = pos + 3;
-	} else if (isUni4(c)) {
-	    n++;
-	    pos = pos + 4;
-	} else {
-	    n++;
-	    pos++;
+    c = (unsigned char) str[*pos];
+    n = 1;
+    if (c == '\\' && str[*pos + 1] == 'x'
+	&& isxdigit((unsigned char) str[*pos + 2])) {
+	code = (int) strtol(str + *pos + 2, &e, 16);
+	if (*e == '\\' && e - (str + *pos) < 12) {
+	    n = e - (str + *pos) + 1;
+	    memcpy(out, str + *pos, n);
+	    out[n] = NUL;
+	    *pos = *pos + n;
+	    return (code);
 	}
-	c = str[pos];
+    }
+    if (c == '\\' && str[*pos + 1] != NUL)
+	n = 2;
+    else if (isUni2(c))
+	n = 2;
+    else if (isUni3(c))
+	n = 3;
+    else if (isUni4(c))
+	n = 4;
+
+    for (i = 0; i < n && str[*pos + i] != NUL; i++)
+	out[i] = str[*pos + i];
+    out[i] = NUL;
+    *pos = *pos + i;
+    if (c == '\\')
+	return (i == 2 ? GET_INT(ctrl_to_number(out[1])) : '\\');
+    return (utf8_to_ucs4(out));
+}
+
+// number of characters
+int text_length(const char *str)
+{
+    int pos, n;
+    char buf[16];
+
+    pos = n = 0;
+    while (str[pos] != NUL) {
+	get_text_char(str, &pos, buf);
+	n++;
     }
     return (n);
 }
 
-
+int atom_length(int addr)
+{
+    return (text_length(ATOM_TEXT(addr)));
+}
 
 int string_length(int addr)
 {
-    char str[STRSIZE], c;
-    int pos, n;
-
-    strcpy(str, GET_NAME(addr));
-    if (strlen(GET_NAME(addr)) == 2 && str[0] == '\\')
-	return (1);
-
-    pos = 0;
-    n = 0;
-    c = str[pos];
-    while (c != NUL) {
-	if (c == '\\') {
-	    n++;
-	    pos = pos + 2;
-	} else if (isUni2(c)) {
-	    n++;
-	    pos = pos + 2;
-	} else if (isUni3(c)) {
-	    n++;
-	    pos = pos + 3;
-	} else if (isUni4(c)) {
-	    n++;
-	    pos = pos + 4;
-	} else {
-	    n++;
-	    pos++;
-	}
-	c = str[pos];
-    }
-    return (n);
+    return (text_length(GET_NAME(addr)));
 }
+
+// text -> list of character codes (flag=0) or list of characters (flag=1)
+int text_to_list(const char *str, int flag)
+{
+    int pos, code, ls;
+    char buf[16];
+
+    ls = NIL;
+    pos = 0;
+    while (str[pos] != NUL) {
+	code = get_text_char(str, &pos, buf);
+	ls = listcons(flag ? makeconst(buf) : makeint(code), ls);
+    }
+    return (listreverse(ls));
+}
+
+// character code -> text. control character is escape sequence
+void code_to_text(int code, char *out)
+{
+    static const char ctrl[] = "abtnvfr";
+
+    if (code >= BEL && code <= CR)
+	sprintf(out, "\\%c", ctrl[code - BEL]);
+    else if (code < ' ' || code == DEL)
+	sprintf(out, "\\x%x\\", code);
+    else if (code == '\\')
+	strcpy(out, "\\\\");
+    else
+	ucs4_to_utf8(code, out);
+}
+
+// list of character codes and characters -> text
+void list_to_text(int ls, char *str, int ind, int th)
+{
+    int x, len, n;
+    char buf[STRSIZE];
+
+    len = 0;
+    str[0] = NUL;
+    for (; !nullp(ls); ls = cdr(ls)) {
+	if (!listp(ls))
+	    exception(wide_variable_p(ls) ? INSTANTIATION_ERR : NOT_LIST, ind,
+		      ls, th);
+	x = deref(car(ls), th);
+	if (wide_variable_p(x))
+	    exception(INSTANTIATION_ERR, ind, x, th);
+	if (integerp(x)) {
+	    if (GET_INT(x) < 1 || GET_INT(x) > 0x10ffff)
+		exception(ILLEGAL_ARGS, ind, x, th);
+	    code_to_text(GET_INT(x), buf);
+	} else if (characterp(x))
+	    strcpy(buf, GET_NAME(x));
+	else
+	    exception(ILLEGAL_ARGS, ind, x, th);
+	n = strlen(buf);
+	if (len + n >= STRSIZE)
+	    exception(RESOURCE_ERR, ind, makestr("strsize"), th);
+	strcpy(str + len, buf);
+	len = len + n;
+    }
+}
+
+// text -> number. return NIL if text is not number
+int text_to_number(const char *str)
+{
+    const char *p;
+    char *e, buf[STRSIZE];
+    int digit;
+
+    p = str;
+    if (*p == '-' || *p == '+')
+	p++;
+    digit = 0;
+    while (isdigit((unsigned char) p[digit]))
+	digit++;
+    if (digit == 0)
+	return (NIL);
+    if (p[digit] == NUL) {
+	while (digit > 1 && *p == '0') {
+	    p++;
+	    digit--;
+	}
+	if (digit <= 18)
+	    return (makelong(*str == '-' ? -atoll(p) : atoll(p)));
+	sprintf(buf, "%s%s", *str == '-' ? "-" : "", p);
+	return (makebigx(buf));
+    }
+    if (p[digit] == '.' && !isdigit((unsigned char) p[digit + 1]))
+	return (NIL);
+    if (strspn(p, "0123456789.eE+-") != strlen(p))
+	return (NIL);
+    strtod(p, &e);
+    if (*e != NUL)
+	return (NIL);
+    return (makeflt(strtod(str, NULL)));
+}
+
+
+
 
 
 int list(int nest)
@@ -492,7 +590,7 @@ int wlist5(int x1, int x2, int x3, int x4, int x5, int th)
     return (wcons
 	    (x1,
 	     wcons(x2, wcons(x3, wcons(x4, wcons(x5, NIL, th), th), th),
-		   th), 0));
+		   th), th));
 }
 
 
@@ -626,7 +724,7 @@ int atom_constant_p(int addr)
 int atom_quote_p(int addr)
 {
     int pos;
-    char str[ATOMSIZE];
+    char *str;
 
     if (IS_OUTCELL(addr))
 	return (0);
@@ -641,9 +739,11 @@ int atom_quote_p(int addr)
     else if (user_operator_p(addr))
 	return (0);
     else if (singlep(addr)) {
-	strcpy(str, GET_NAME(addr));
+	str = GET_NAME(addr);
 	if (str[0] == NUL)
 	    return (1);
+	if (strcmp(str, "{}") == 0)
+	    return (0);
 	if (isupper(str[0]))
 	    return (1);
 	if (isdigit(str[0]))
@@ -820,7 +920,7 @@ int streamp(int addr)
 {
     if (IS_OUTCELL(addr))
 	return (0);
-    else if (IS_STREAM(addr))
+    else if (IS_STREAM(addr) && GET_PORT(addr) != NULL)	// not closed
 	return (1);
     else
 	return (0);
@@ -870,24 +970,6 @@ int pairp(int addr)
 }
 
 // (1,2,3).
-int argumentsp(int addr)
-{
-    if (structurep(addr) &&
-	car(addr) == AND &&
-	(!structurep(cadr(addr)) ||
-	 (operationp(cadr(addr)) && heavy999p(car(cadr(addr))))) &&
-	(!structurep(caddr(addr)) ||
-	 (operationp(caddr(addr)) && heavy999p(car(caddr(addr))))))
-	return (1);
-    else if (structurep(addr) &&
-	     car(addr) == AND &&
-	     (!structurep(cadr(addr)) ||
-	      (structurep(cadr(addr)) && heavy999p(car(cadr(addr)))))
-	     && argumentsp(caddr(addr)))
-	return (1);
-    else
-	return (0);
-}
 
 
 int disjunctionp(int addr)
@@ -920,39 +1002,12 @@ int infix_operator_p(int addr)
 }
 
 
-int infixp(int addr)
-{
-    if (structurep(addr) && infix_operator_p(car(addr)))
-	return (1);
-    else
-	return (0);
-}
 
 
 
-int prefixp(int addr)
-{
-    int opt;
-
-    if (structurep(addr) && infix_operator_p(car(addr)) &&
-	((opt = GET_OPT(car(addr))) == XF || opt == YF))
-	return (1);
-    else
-	return (0);
-}
 
 
 
-int postfixp(int addr)
-{
-    int opt;
-
-    if (structurep(addr) && infix_operator_p(car(addr)) &&
-	((opt = GET_OPT(car(addr))) == FX || opt == FY))
-	return (1);
-    else
-	return (0);
-}
 
 
 int alphabeticalp(int addr)
@@ -963,7 +1018,7 @@ int alphabeticalp(int addr)
 	return (0);
     else {
 	str = GET_NAME(addr);
-	if (isalpha(*str))
+	if (isalpha((unsigned char) *str) || unicodep(*str))
 	    return (1);
 	else
 	    return (0);
@@ -1178,15 +1233,6 @@ int operationp(int addr)
 
 
 // e.g. -1 -p
-int single_operation_p(int addr)
-{
-    if (operationp(addr) && length(addr) == 2)
-	return (1);
-    else if (integerp(addr) && GET_INT(addr) < 0)
-	return (1);
-    else
-	return (0);
-}
 
 
 
@@ -1226,22 +1272,21 @@ int compoundp(int addr)
 
 int groundp(int addr)
 {
+    CHECK_STACK;
     if (nullp(addr))
 	return (1);
     else if (wide_variable_p(addr))
 	return (0);
-    else if (atomp(addr))
+    else if (!structurep(addr))
 	return (1);
-    else if (numberp(addr))
-	return (1);
-    else if (listp(addr))
-	return (groundp(car(addr)) && groundp(cdr(addr)));
-    else if (groundp(cadr(addr)) && groundp(caddr(addr)))
-	return (1);
-    else
-	return (0);
 
-    return (1);
+    // all arguments of structure (or all elements of list)
+    while (structurep(addr) && !nullp(addr)) {
+	if (!groundp(car(addr)))
+	    return (0);
+	addr = cdr(addr);
+    }
+    return (!wide_variable_p(addr));
 }
 
 
@@ -1258,6 +1303,7 @@ int aliasp(int addr)
 
 int has_variable_p(int addr)
 {
+    CHECK_STACK;
     if (nullp(addr))
 	return (0);
     else if (!structurep(addr))
@@ -1490,24 +1536,140 @@ int eqlp(int addr1, int addr2)
 
 int equalp(int addr1, int addr2)
 {
-    if (nullp(addr1) && nullp(addr2))
-	return (1);
-    else if (nullp(addr1) && !nullp(addr2))
-	return (0);
-    else if (!nullp(addr1) && nullp(addr2))
-	return (0);
+    CHECK_STACK;
+  loop:
+    if (nullp(addr1) || nullp(addr2))
+	return (nullp(addr1) && nullp(addr2));
     else if (!structurep(addr1) && !structurep(addr2))
 	return (eqlp(addr1, addr2));
-    else if (!structurep(addr1) && structurep(addr2))
+    else if (!structurep(addr1) || !structurep(addr2))
 	return (0);
-    else if (structurep(addr1) && !structurep(addr2))
-	return (0);
-    else if (equalp(car(addr1), car(addr2))
-	     && equalp(cdr(addr1), cdr(addr2)))
-	return (1);
-    else
+    // foo(a) is not same as [foo,a]
+    else if (listp(addr1) != listp(addr2))
 	return (0);
 
+    if (listp(addr1)) {
+	if (!equalp(car(addr1), car(addr2)))
+	    return (0);
+	addr1 = cdr(addr1);
+	addr2 = cdr(addr2);
+	goto loop;
+    }
+
+    // structure: functor and arguments
+    while (!nullp(addr1) && !nullp(addr2)) {
+	if (!structurep(addr1) || !structurep(addr2))
+	    return (equalp(addr1, addr2));
+	if (!equalp(car(addr1), car(addr2)))
+	    return (0);
+	addr1 = cdr(addr1);
+	addr2 = cdr(addr2);
+    }
+    return (nullp(addr1) && nullp(addr2));
+}
+
+/*
+* standard order of term
+* variable < number < atom < string < compound term
+* compound term is ordered by arity, name and arguments.
+* list is compound term './2'
+* return -1 (x < y), 0 (x == y), 1 (x > y)
+*/
+static int order_class(int x)
+{
+    if (wide_variable_p(x))
+	return (0);
+    else if (numberp(x))
+	return (1);
+    else if (nullp(x))
+	return (2);
+    else if (stringp(x))
+	return (3);
+    else if (structurep(x))
+	return (4);
+    else
+	return (2);
+}
+
+static int order_name(int x, int y)
+{
+    int res;
+
+    res = strcmp(GET_NAME(x), GET_NAME(y));
+    return ((res > 0) - (res < 0));
+}
+
+int compare_term(int x, int y)
+{
+    int class1, class2, arity1, arity2, res;
+
+    CHECK_STACK;
+  loop:
+    if (x == y)
+	return (0);
+    class1 = order_class(x);
+    class2 = order_class(y);
+    if (class1 != class2)
+	return (class1 < class2 ? -1 : 1);
+
+    switch (class1) {
+    case 0:
+	if (IS_ALPHA(x) && IS_ALPHA(y))
+	    return (x < y ? -1 : 1);
+	else if (IS_ALPHA(x) || IS_ALPHA(y))
+	    return (IS_ALPHA(y) ? -1 : 1);
+	else
+	    return (order_name(x, y));
+    case 1:
+	if (numeqp(x, y))
+	    return (0);
+	return (smallerp(x, y) ? -1 : 1);
+    case 2:
+	if (nullp(x) || nullp(y)) {
+	    res = strcmp(nullp(x) ? "[]" : GET_NAME(x),
+			 nullp(y) ? "[]" : GET_NAME(y));
+	    if (res == 0)
+		return (nullp(x) ? -1 : 1);
+	    return (res < 0 ? -1 : 1);
+	}
+	return (order_name(x, y));
+    case 3:
+	return (order_name(x, y));
+    }
+
+    // compound term
+    arity1 = listp(x) ? 2 : length(cdr(x));
+    arity2 = listp(y) ? 2 : length(cdr(y));
+    if (arity1 != arity2)
+	return (arity1 < arity2 ? -1 : 1);
+
+    if (listp(x) && listp(y)) {
+	if ((res = compare_term(car(x), car(y))) != 0)
+	    return (res);
+	x = cdr(x);
+	y = cdr(y);
+	goto loop;
+    }
+    // functor name
+    res = compare_term(listp(x) ? makeconst(".") : car(x),
+		       listp(y) ? makeconst(".") : car(y));
+    if (res != 0)
+	return (res);
+    if (listp(x))
+	return (-1);		// [a|b] and '.'(a,b)
+    if (listp(y))
+	return (1);
+
+    // arguments
+    x = cdr(x);
+    y = cdr(y);
+    while (!nullp(x) && !nullp(y)) {
+	if ((res = compare_term(car(x), car(y))) != 0)
+	    return (res);
+	x = cdr(x);
+	y = cdr(y);
+    }
+    return (0);
 }
 
 
@@ -1560,15 +1722,6 @@ int listremove(int x, int y)
 
 
 
-int remove_duplicate(int x)
-{
-    if (nullp(x))
-	return (NIL);
-    else if (memberp(car(x), cdr(x)))
-	return (remove_duplicate(cdr(x)));
-    else
-	return (listcons(car(x), remove_duplicate(cdr(x))));
-}
 
 
 
@@ -1682,7 +1835,7 @@ void cellprint(int addr)
     printf("%07d ", GET_CAR(addr));
     printf("%07d ", GET_CDR(addr));
     printf("%07d ", GET_AUX(addr));
-    printf("%s \n", GET_NAME(addr));
+    printf("%s \n", GET_NAME(addr) == NULL ? "" : GET_NAME(addr));
 }
 
 
@@ -1703,16 +1856,37 @@ void heapdump(int start, int end)
 //Prolog unification
 int deref(int x, int th)
 {
-    int temp;
+    int temp, top, last, val;
 
     if (IS_NIL(x))
 	return (NIL);
     else if (!structurep(x))
 	return (deref1(x, th));
-    else {
-	temp = wcons(deref(car(x), th), deref(cdr(x), th), th);
+
+    CHECK_STACK;
+    // recursion is only for car. long list does not use C stack
+    top = last = NIL;
+    while (1) {
+	temp = wcons(deref(car(x), th), NIL, th);
 	SET_AUX(temp, GET_AUX(x));
-	return (temp);
+	if (last == NIL)
+	    top = temp;
+	else
+	    SET_CDR(last, temp);
+	last = temp;
+
+	x = cdr(x);
+	while (!IS_NIL(x) && variablep(x)) {
+	    val = alpha_variable_p(x) ? variant[x - cell_size][th]
+		: GET_CAR(x);
+	    if (val == UNBIND)
+		break;
+	    x = val;
+	}
+	if (IS_NIL(x) || !structurep(x)) {
+	    SET_CDR(last, x);
+	    return (top);
+	}
     }
 }
 
@@ -1794,6 +1968,8 @@ int unify(int x, int y, int th)
 {
     int x1, y1;
 
+    CHECK_STACK;
+  loop:
     if (nullp(x) && nullp(y))
 	return (YES);
     else if (anonymousp(x) || anonymousp(y))
@@ -1856,13 +2032,12 @@ int unify(int x, int y, int th)
 	return (NO);
     else if (!listp(x) && listp(y))
 	return (NO);
-    else if (unify(car(x), car(y), th) == YES
-	     && unify(cdr(x), cdr(y), th) == YES)
-	return (YES);
-    else
+    else if (unify(car(x), car(y), th) != YES)
 	return (NO);
 
-    return (NO);
+    x = cdr(x);
+    y = cdr(y);
+    goto loop;
 }
 
 
@@ -1896,8 +2071,13 @@ int unify_pair(int x, int y, int th)
      * atom-variable
      */
     if (atom_variable_p(x)) {
-        bindsym(x, y, th);
-        return YES;
+        int x1 = deref1(x, th);
+
+        if (variablep(x1)) {
+            bindsym(x1, y, th);
+            return YES;
+        }
+        return unify(x1, y, th);
     }
 
     /*
@@ -1933,12 +2113,11 @@ int unify_int(int x, int y, int th)
 	return (YES);
     } else if (atom_variable_p(x)) {
 	x1 = deref(x, th);
-	if (atom_variable_p(x1)) {
-	    SET_CAR(x, y);
-	    push_stack(x, th);
+	if (variablep(x1)) {
+	    bindsym(x1, y, th);
 	    return (YES);
 	} else
-	    return (eqp(x1, y));
+	    return (unify(x1, y, th));
     } else if (!integerp(x))
 	return (NO);
     else if (eqp(x, y))
@@ -1958,7 +2137,7 @@ int unify_flt(int x, int y, int th)
     } else if (variablep(x)) {
 	x1 = deref(x, th);
 	if (variablep(x1)) {
-	    bindsym(x, y, th);
+	    bindsym(x1, y, th);
 	    return (YES);
 	} else
 	    return (unify_flt(x1, y, th));
@@ -1982,7 +2161,7 @@ int unify_long(int x, int y, int th)
     } else if (variablep(x)) {
 	x1 = deref(x, th);
 	if (variablep(x1)) {
-	    bindsym(x, y, th);
+	    bindsym(x1, y, th);
 	    return (YES);
 	} else
 	    return (unify_long(x1, y, th));
@@ -2006,7 +2185,7 @@ int unify_big(int x, int y, int th)
     } else if (variablep(x)) {
 	x1 = deref(x, th);
 	if (variablep(x1)) {
-	    bindsym(x, y, th);
+	    bindsym(x1, y, th);
 	    return (YES);
 	} else
 	    return (unify_big(x1, y, th));
@@ -2030,7 +2209,7 @@ int unify_atom(int x, int y, int th)
     } else if (variablep(x)) {
 	x1 = deref(x, th);
 	if (variablep(x1)) {
-	    bindsym(x, y, th);
+	    bindsym(x1, y, th);
 	    return (YES);
 	} else
 	    return (unify_atom(x1, y, th));
@@ -2053,7 +2232,7 @@ int unify_str(int x, int y, int th)
     } else if (variablep(x)) {
 	x1 = deref(x, th);
 	if (variablep(x1)) {
-	    bindsym(x, y, th);
+	    bindsym(x1, y, th);
 	    return (YES);
 	} else
 	    return (unify_str(x1, y, th));
@@ -2070,49 +2249,20 @@ int unify_str(int x, int y, int th)
 // typed unify. y is a variable
 int unify_var(int x, int y, int th)
 {
-    int x1;
-
     if (anonymousp(x) || anonymousp(y))
-        return YES;
+	return (YES);
 
-    /* x が既に束縛されていたら、束縛先の型は不明なので
-       汎用 unify に戻す */
-    if (IS_ALPHA(x) && variant[x - cell_size][th] != UNBIND)
-        return unify(variant[x - cell_size][th], y, th);
-
-    /* y が既に束縛されていた場合も同様 */
-    if (IS_ALPHA(y) && variant[y - cell_size][th] != UNBIND)
-        return unify(x, variant[y - cell_size][th], th);
-
-    /* x が未束縛変数 */
-    if (IS_ALPHA(x)) {
-        variant[x - cell_size][th] = y;
-        push_stack(x, th);
-        return YES;
+    /* y is a fresh variable of the clause head. bind y to x (new to old) */
+    if (IS_ALPHA(y) && variant[y - cell_size][th] == UNBIND) {
+	x = deref1(x, th);
+	if (x != y) {
+	    variant[y - cell_size][th] = x;
+	    push_stack(y, th);
+	}
+	return (YES);
     }
 
-    /*
-     * atom-variable の場合。
-     * 元の処理をそのまま残す。
-     */
-    if (atom_variable_p(x)) {
-        x1 = deref1(x, th);
-
-        if (variablep(x1)) {
-            SET_CAR(x, y);
-            return YES;
-        } else {
-            variant[y - cell_size][th] = x1;
-            push_stack(y, th);
-            return YES;
-        }
-    }
-
-    /* この時点では y が未束縛変数 */
-    variant[y - cell_size][th] = x;
-    push_stack(y, th);
-
-    return YES;
+    return (unify(x, y, th));
 }
 
 // typed unify. x is [] ?  (empty list)
@@ -2125,17 +2275,19 @@ int unify_nil(int x, int th)
 	    push_stack(x, th);
 	    return (YES);
 	} else {
-	    if (deref1(x, th) == NIL)
+	    x1 = deref1(x, th);
+	    if (variablep(x1)) {
+		bindsym(x1, NIL, th);
 		return (YES);
-	    else
-		return (NO);
+	    }
+	    return (x1 == NIL ? YES : NO);
 	}
     } else if (anonymousp(x)) {
 	return (YES);
     } else if (atom_variable_p(x)) {
 	x1 = deref(x, th);
-	if (atom_variable_p(x1)) {
-	    SET_CAR(x, NIL);
+	if (variablep(x1)) {
+	    bindsym(x1, NIL, th);
 	    return (YES);
 	} else if (x1 == NIL)
 	    return (YES);
@@ -2171,6 +2323,9 @@ void unbind(int x, int th)
 	    exception(SYSTEM_ERR, makestr("unbind"), x, th);
     }
     sp[th] = x;
+    // remove constraints posted after x
+    if (!nullp(fd_sets) || !nullp(fd_doms))
+	fd_undo(x, th);
 }
 
 
@@ -2196,95 +2351,96 @@ void release_variant(int x)
 
 
 
-int sort(int x)
+// stable merge sort of list.
+// keyflag = 0: compare element and remove duplicate
+// keyflag = 1: compare Key of Key-Value and keep duplicate
+static void merge_sort(int *data, int *work, int n, int keyflag)
 {
-    int res;
+    int i, j, k, half;
 
-    res = NIL;
-    while (!nullp(x)) {
-	res = insert(res, (car(x)));
+    if (n < 2)
+	return;
+    half = n / 2;
+    merge_sort(data, work, half, keyflag);
+    merge_sort(data + half, work, n - half, keyflag);
+    memcpy(work, data, sizeof(int) * half);
+    i = 0;
+    j = half;
+    k = 0;
+    while (i < half && j < n) {
+	int x = work[i];
+	int y = data[j];
+
+	if (keyflag) {
+	    x = cadr(x);
+	    y = cadr(y);
+	}
+	if (compare_term(x, y) <= 0)
+	    data[k++] = work[i++];
+	else
+	    data[k++] = data[j++];
+    }
+    while (i < half)
+	data[k++] = work[i++];
+}
+
+static int sort_list(int x, int keyflag)
+{
+    int *data;
+    int i, n, res;
+
+    n = length(x);
+    if (n <= 0)
+	return (NIL);
+    data = (int *) malloc(sizeof(int) * n * 2);
+    if (data == NULL)
+	exception(MALLOC_OVERF, makestr("sort"), makeint(n), 0);
+    for (i = 0; i < n; i++) {
+	data[i] = car(x);
 	x = cdr(x);
     }
+    merge_sort(data, data + n, n, keyflag);
+    res = NIL;
+    for (i = n - 1; i >= 0; i--) {
+	if (keyflag || i == 0 || compare_term(data[i - 1], data[i]) != 0)
+	    res = listcons(data[i], res);
+    }
+    free(data);
     return (res);
 }
 
-
-
-int insert(int x, int y)
+int sort(int x)
 {
-    if (nullp(x))
-	return (listcons(y, NIL));
-    else if (sortsmaller(y, car(x)))
-	return (listcons(y, x));
-    else if (sorteqlp(y, car(x)))
-	return (x);
-    else
-	return (listcons(car(x), insert(cdr(x), y)));
+    return (sort_list(x, 0));
 }
+
+
+
 
 
 
 int keysort(int x)
 {
-    int res;
+    int ls;
 
-    res = NIL;
-    while (!nullp(x)) {
-	res = keyinsert(res, (car(x)));
-	x = cdr(x);
+    for (ls = x; !nullp(ls); ls = cdr(ls)) {
+	int y = car(ls);
+
+	if (!(structurep(y) && !listp(y) && length(y) == 3
+	      && eqlp(car(y), makeope("-"))))
+	    exception(ILLEGAL_ARGS, makeind("keysort", 2, 0), y, 0);
     }
-    return (res);
+    return (sort_list(x, 1));
 }
 
 
 
-int keyinsert(int x, int y)
-{
-    if (nullp(x))
-	return (list1(y));
-    else if (!(length(car(x)) == 3 && eqlp(caar(x), makeope("-"))))
-	exception(ILLEGAL_ARGS, makeind("keysort", 2, 0), car(x), 0);
-    else if (sortsmaller(cadr(y), cadr(car(x))))
-	return (listcons(y, x));
-    else
-	return (listcons(car(x), keyinsert(cdr(x), y)));
-
-    return (NIL);
-}
 
 
 
-int sortsmaller(int x, int y)
-{
-    if (variablep(x) && !variablep(y))
-	return (1);
-    else if (!variablep(x) && variablep(y))
-	return (0);
-    else if (variablep(x) && variablep(y)) {
-	if (strcmp(GET_NAME(x), GET_NAME(y)) < 0)
-	    return (1);
-	else
-	    return (0);
-    } else
-	return (atsmaller(x, y));
-}
 
 
 
-int sorteqlp(int x, int y)
-{
-    if (variablep(x) && !variablep(y))
-	return (0);
-    else if (!variablep(x) && variablep(y))
-	return (0);
-    else if (variablep(x) && variablep(y)) {
-	if (strcmp(GET_NAME(x), GET_NAME(y)) == 0)
-	    return (1);
-	else
-	    return (0);
-    } else
-	return (eqlp(x, y));
-}
 
 
 
@@ -2352,6 +2508,7 @@ atom without argument is converted to predicate
 */
 int variable_to_call(int x)
 {
+    CHECK_STACK;
     if (nullp(x))
 	return (NIL);
     else if (variablep(x))
@@ -2364,10 +2521,14 @@ int variable_to_call(int x)
 		(car(x), variable_to_call(cadr(x)),
 		 variable_to_call(caddr(x))));
     else if (structurep(x) && car(x) == NECK) {
-	if (nullp(caddr(x)))	// e.g :- foo(x).
-	    return (list2(car(x), cadr(x)));
-	else			// normal case foo(X) :- bar(X).
-	    return (list3(car(x), cadr(x), variable_to_call(caddr(x))));
+	int head = cadr(x);
+
+	if (length(x) == 2)	// e.g :- foo(x).
+	    return (list2(car(x), head));
+	// normal case foo(X) :- bar(X).
+	if (atomp(head) && !nullp(head) && GET_AUX(head) == SIMP)
+	    head = makepred(GET_NAME(head));
+	return (list3(car(x), head, variable_to_call(caddr(x))));
     } else if (structurep(x) && car(x) == makeatom("-->", OPE))
 	return (list3(car(x), cadr(x), variable_to_call(caddr(x))));
     else
@@ -2378,12 +2539,10 @@ int variable_to_call(int x)
 
 int concat_atom(int x, int y)
 {
-    char str[ATOMSIZE];
+    char str[STRSIZE];
     int res;
 
-    strcpy(str, GET_NAME(x));
-    strcat(str, "_");
-    strcat(str, GET_NAME(y));
+    snprintf(str, STRSIZE, "%s_%s", GET_NAME(x), GET_NAME(y));
     res = makeatom(str, PRED);
     return (res);
 }
@@ -2420,35 +2579,51 @@ int list_to_structure(int x)
     return (res);
 }
 
-int unique_variable(int x)
+
+/*
+* copy term with new variables. same variable is copied to same new variable.
+* map is list of (variable . new variable)
+*/
+static int copy_term1(int x, int *map, int th)
 {
-    char str[256];
-    int res;
+    int ls, temp, rest, top, last;
 
-    sprintf(str, "_G%d", unique_num);
-    strcat(str, GET_NAME(x));
-    res = makeatom(str, VAR);
-    SET_CAR(res, UNBIND);
-    SET_CDR(res, UNBIND);
-    return (res);
-}
-
-int copy_term(int x)
-{
-    int temp;
-
+    CHECK_STACK;
     if (nullp(x))
 	return (NIL);
-    else if (variablep(x))
-	return (unique_variable(x));
-    else if (!structurep(x))
+    else if (variablep(x)) {
+	for (ls = *map; !nullp(ls); ls = cdr(ls)) {
+	    if (caar(ls) == x)
+		return (cdar(ls));
+	}
+	temp = makevariant(th);
+	*map = wcons(wcons(x, temp, th), *map, th);
+	return (temp);
+    } else if (!structurep(x))
 	return (x);
-    else {
-	temp = copy_term(car(x));
-	return (cons(temp, copy_term(cdr(x))));
-    }
 
-    return (x);
+    top = last = NIL;
+    while (!nullp(x) && structurep(x)) {
+	temp = wcons(copy_term1(car(x), map, th), NIL, th);
+	SET_AUX(temp, GET_AUX(x));
+	if (last == NIL)
+	    top = temp;
+	else
+	    SET_CDR(last, temp);
+	last = temp;
+	x = cdr(x);
+    }
+    rest = copy_term1(x, map, th);
+    SET_CDR(last, rest);
+    return (top);
+}
+
+int copy_term(int x, int th)
+{
+    int map;
+
+    map = NIL;
+    return (copy_term1(x, &map, th));
 }
 
 
@@ -2456,9 +2631,7 @@ int add_prefix1(int x)
 {
     char str[STRSIZE];
 
-    strcpy(str, GET_NAME(module_name));
-    strcat(str, "_");
-    strcat(str, GET_NAME(x));
+    snprintf(str, STRSIZE, "%s_%s", GET_NAME(module_name), GET_NAME(x));
     return (makepred(str));
 }
 
@@ -2502,15 +2675,18 @@ int exportp(int x)
 
 int copy_heap(int x)
 {
+    int top, last;
 
+    CHECK_STACK;
     if (nullp(x))
 	return (NIL);
     else if (IS_ALPHA(x))
 	return (alpha_to_variable(x));
-    else if (operationp(x) && car(x) == SLASH)
-	return (x);
-    else if (predicatep(x) && car(x) == NCURL)
-	return (x);
+    else if (operationp(x) && car(x) == SLASH && length(x) == 3)
+	return (list3(SLASH, atomp(cadr(x)) ? cadr(x) : copy_heap(cadr(x)),
+		      copy_heap(caddr(x))));
+    else if (structurep(x) && !listp(x) && car(x) == NCURL)
+	return (cons(NCURL, copy_heap(cdr(x))));
     else if (module_flag && predicatep(x) && exportp(x))
 	return (copy_pred(x));
     else if (module_flag && predicatep(x) && !exportp(x))
@@ -2521,37 +2697,57 @@ int copy_heap(int x)
 	return (x);
     else if (stringp(x))
 	return (x);
-    else if (listp(x))
-	return (listcons(copy_heap(car(x)), copy_heap(cdr(x))));
+    else if (listp(x)) {
+	top = last = listcons(copy_heap(car(x)), NIL);
+	for (x = cdr(x); !nullp(x) && listp(x); x = cdr(x)) {
+	    SET_CDR(last, listcons(copy_heap(car(x)), NIL));
+	    last = cdr(last);
+	}
+	SET_CDR(last, copy_heap(x));
+	return (top);
+    }
     else if (car(x) == NECK || car(x) == AND || car(x) == OR)
 	return (list3(car(x), copy_heap(cadr(x)), copy_heap(caddr(x))));
-    else if (user_operation_p(x))
-	return (x);
+    else if (user_operation_p(x)) {
+	int res = cons(car(x), copy_heap(cdr(x)));
+	SET_AUX(res, GET_AUX(x));
+	return (res);
+    }
+
     return (cons(copy_heap(car(x)), copy_heap(cdr(x))));
     return (x);
 }
 
 
+/*
+ for tail recursive call of compiled code.
+ Release the trail when only variables of this clause (>= limit) are bound.
+ If older variable is bound, bindings must remain (answer of caller).
+ return new base of the trail.
+*/
+int tail_release(int base, int limit, int th)
+{
+    int i;
+
+    for (i = base; i < sp[th]; i++) {
+	if (!(IS_ALPHA(stack[i][th]) && stack[i][th] >= limit))
+	    return (sp[th]);
+    }
+    unbind(base, th);
+    ac[th] = limit;
+    return (base);
+}
+
+/* keep new variables which are still in the argument of tail call */
 int copy_work(int x, int th)
 {
-    if (nullp(x))
-	return (NIL);
-    else if (IS_ALPHA(x))
-	return (alpha_to_variable(x));
-    else if (variablep(x))
-	return (x);
-    else if (singlep(x))
-	return (x);
-    else if (numberp(x))
-	return (x);
-    else if (stringp(x))
-	return (x);
-    else if (listp(x))
-	return (wlistcons
-		(copy_work(car(x), th), copy_work(cdr(x), th), th));
-    else
-	return (wcons(copy_work(car(x), th), copy_work(cdr(x), th), th));
+    int y;
 
+    CHECK_STACK;
+    for (y = x; IS_INCELL(y) && !nullp(y) && structurep(y); y = cdr(y))
+	copy_work(car(y), th);
+    if (IS_ALPHA(y) && y >= ac[th])
+	ac[th] = y + 1;
     return (x);
 }
 
@@ -2710,4 +2906,25 @@ int last_predicate(int x)
 	return (x);
     else
 	return (last_predicate(caddr(x)));
+}
+
+/*
+make term from list. e.g. [foo,1,2] -> foo(1,2)
+functor is same atom which parser makes.
+*/
+int list_to_term(int ls)
+{
+    static const int aux[] = { OPE, FUNC, SYS, COMP, USER };
+    char *name;
+    int i, res;
+
+    name = GET_NAME(car(ls));
+    if (strcmp(name, ".") == 0 && length(ls) == 3)
+	return (listcons(cadr(ls), caddr(ls)));
+    res = NIL;
+    for (i = 0; i < 5 && res == NIL; i++)
+	res = getatom(name, aux[i], hash(name));
+    if (res == NIL)
+	res = makepred(name);
+    return (cons(res, list_to_structure(cdr(ls))));
 }

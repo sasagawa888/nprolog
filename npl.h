@@ -32,6 +32,7 @@ address
 #define STRSIZE 2048
 #define CTRLSTK 10
 #define PARASIZE 100
+#define PARASTACK (32L * 1024 * 1024)	// C stack of worker thread
 #define THREADSIZE 10
 #define PROCSIZE 10
 #define OPERATOR_NUMBER 24
@@ -73,6 +74,7 @@ address
 #define BIGNUM_BASE 1000000000
 #define SMALL_INT_MAX       1000000000
 #define SMALL_INT_MIN       -1000000000
+#define LONG_INT_MAX        1000000000000000000LL
 #define UNBIND              -1000000001
 #define INT_FLAG    1073741824 //#b1000000000000000000000000000000
 #define INT_MASK    1073741823 //#b0111111111111111111111111111111
@@ -166,7 +168,7 @@ enum { CHECKGBC_IDX, GBC_IDX, FRESHCELL_IDX,
 };
 
 enum { CAR_IDX, CDR_IDX, CADR_IDX, CADDR_IDX, CAAR_IDX, CADAR_IDX, PRINT_IDX, MAKEINT_IDX,
-       LENGTH_IDX,  GET_INT_IDX, INTEGER_IDX, ABS_IDX,
+       LENGTH_IDX,  GET_INT_IDX, LIST1_IDX, RANDOM_IDX,
        LISTP_IDX,  STRUCTUREP_IDX, VARIABLEP_IDX, GET_SP_IDX, GET_WP_IDX, GET_AC_IDX, INC_PROOF_IDX,
        MAKEVARIANT_IDX, ADD_DYNAMIC_IDX, BIGX_TO_PARMANENT_IDX,
        NUM_FN1S
@@ -178,7 +180,7 @@ enum { CONS_IDX, EQP_IDX, EQUALP_IDX, NUMEQP_IDX, SMALLERP_IDX, EQSMALLERP_IDX,
        NOT_NUMEQP_IDX, SET_VAR_IDX, NTH_IDX, 
        UNBIND_IDX, SET_SP_IDX, SET_WP_IDX, SET_AC_IDX, DEREF_IDX, WLIST1_IDX, 
        SIN_IDX, ASIN_IDX, COS_IDX, ACOS_IDX, TAN_IDX, ATAN_IDX, EXP_IDX, LOG_IDX,
-       LN_IDX, LIST1_IDX, RANDOM_IDX, RANDI_IDX, UNIFY_NIL_IDX, SQRT_IDX, COMPLEMENT_IDX,
+       LN_IDX, INTEGER_IDX, ABS_IDX, FLOAT_IDX, EVAL_IDX, RANDI_IDX, UNIFY_NIL_IDX, SQRT_IDX, COMPLEMENT_IDX,
        COPY_WORK_IDX,
        NUM_FN2S
 };
@@ -189,7 +191,7 @@ enum { LIST3_IDX, ERRORCOMP_IDX, WLISTCONS_IDX,UNIFY_IDX, UNIFY_PAIR_IDX,
        WLIST2_IDX, ADDTAIL_BODY_IDX, PLUS_IDX, MINUS_IDX, MULT_IDX, DIVIDE_IDX, REMAINDER_IDX,
        QUOTIENT_IDX,  MOD_IDX, EXPT_IDX, DIV_IDX, XOR_IDX,
        LEFTSHIFT_IDX, RIGHTSHIFT_IDX, LOGICALAND_IDX, LOGICALOR_IDX, ROUND_IDX,
-       CALL_IDX,
+       CALL_IDX, TAIL_RELEASE_IDX, EXEC_BODY_IDX,
        NUM_FN3S,
 };
 
@@ -230,7 +232,7 @@ extern int cell_hash_table[HASHTBSIZE];
 extern int record_hash_table[HASHTBSIZE][RECORDMAX]; 
 extern int record_pt;       
 extern int counter[31]; 
-extern int catch_data[CTRLSTK][2][THREADSIZE]; 
+extern int catch_data[CTRLSTK][4][THREADSIZE]; 
 extern char transfer[BUFSIZE];
 extern char input_buffer[BUFSIZE];
 extern char output_buffer[BUFSIZE];
@@ -245,6 +247,7 @@ extern int reconsult_list;
 extern int execute_list;
 extern int dynamic_list;
 extern int op_list;
+extern int op_list_init;
 extern int key_list;
 extern int error_code;
 extern int eval_context;
@@ -254,6 +257,20 @@ extern int proof[THREADSIZE];
 extern int parse_mode;
 extern int left_margin;
 extern int break_nest;
+extern __thread int nest;
+extern __thread char *stack_limit;	// limit of C stack
+extern __thread char *stack_limit_save;
+#define STREAMNEST 100
+typedef struct {
+    int nest, module, dynamic, assert, listing, ignore, quoted, simp,
+	compiler;
+} flag_state;
+extern int stream_nest;
+void save_state(flag_state * st);
+void restore_state(flag_state * st);
+extern __thread int wp_margin;	// margin of working area for error
+#define WPMARGIN 100000
+extern __thread int stack_th;	// thread number for stack_over
 extern int leap_point;
 extern int port;
 extern int line;
@@ -264,8 +281,6 @@ extern int cursor_row_store;
 extern int cursor_col_store;
 extern int cursor_color_store;
 extern int cursor_style_store;
-extern int unread;
-extern int paren_nest;
 extern char operator[OPERATOR_NUMBER][5];
 extern char function[FUNCTION_NUMBER][12];
 extern char builtin[BUILTIN_NUMBER][30];
@@ -336,6 +351,8 @@ enum Type {
 extern pthread_mutex_t mutex2;
 extern pthread_cond_t md_cond;
 extern int child_buffer_ready;
+extern int child_busy;
+extern int child_stop;
 extern int parent_sockfd[2];
 extern int child_sockfd[PARASIZE];
 extern socklen_t parent_len;
@@ -344,7 +361,7 @@ extern int child_num;
 extern int child_id;
 extern pthread_t preceiver_thread[PARASIZE];
 extern pthread_t creceiver_thread;
-extern char parent_buffer[BUFSIZE][PARASIZE];
+extern char parent_buffer[PARASIZE][BUFSIZE];
 extern char child_buffer[BUFSIZE];
 extern int child_buffer_pos;
 extern int child_buffer_end;
@@ -356,6 +373,7 @@ extern pthread_mutex_t mutex1;
 extern int mt_queue[PARASIZE];
 extern int mt_queue_pt;
 extern int mt_queue_num;
+extern volatile int mt_stop[THREADSIZE];
 extern int thread_num;
 extern int para_input[PARASIZE];
 extern int para_output[PARASIZE];
@@ -372,6 +390,7 @@ extern struct sockaddr_in server_addr, client_addr;
 
 /* -----CLPFD-------------------------- */
 extern int fd_sets;
+extern int fd_doms;
 extern int fd_domain[256];
 extern int fd_var_max;
 extern int fd_var_idx;
@@ -393,9 +412,10 @@ extern int fd_enque_idx;
 extern int fd_trace;
 
 #ifdef __APPLE__
-#define FLUSH               fpurge(stdin);
+// discard type-ahead of terminal. rest of pipe or file must not be discarded
+#define FLUSH               if (isatty(0)) fpurge(stdin);
 #else
-#define FLUSH               __fpurge(stdin); 
+#define FLUSH               if (isatty(0)) __fpurge(stdin);
 #endif
 #define DEBUG               printf("debug\n"); longjmp(buf,2);
 #define GET_FLT(addr)       heap[addr].val.fltnum
@@ -412,6 +432,7 @@ extern int fd_trace;
 #define GET_FLT(addr)       heap[addr].val.fltnum
 #define GET_LONG(addr)      heap[addr].val.lngnum
 #define GET_NAME(addr)      heap[addr].name
+#define ATOM_TEXT(addr)     (nullp(addr) ? "[]" : GET_NAME(addr))
 #define GET_NAME_ELT(addr,n)    heap[addr].name[n]
 #define GET_CHAR(addr)      heap[addr].name[0]
 #define GET_TAG(addr)       get_tag(addr)
@@ -545,7 +566,6 @@ extern int quoted_flag;
 extern int ignore_flag;
 extern int link_flag;
 extern int listing_flag;
-extern int prefix_flag;
 extern int virtical_flag;
 extern int syntax_flag;
 extern int fileerr_flag;
@@ -569,6 +589,8 @@ extern int active_thread;
 extern int dynamic_flag;
 extern int string_flag;
 extern int compiled_flag;
+extern int cut_id[THREADSIZE];
+extern int cut_pending[THREADSIZE];
 extern int compiler_flag;
 
 //------pointer----
@@ -581,7 +603,6 @@ extern int gc;
 extern int wp_min[THREADSIZE];
 extern int wp_max[THREADSIZE];
 extern int cp[THREADSIZE];
-extern int unique_num;
 
 /* module */
 extern int module_name;
@@ -608,7 +629,7 @@ extern int ed_lbracket_row;
 extern int ed_lbracket_col;
 extern int ed_rbracket_row;
 extern int ed_rbracket_col;
-extern char ed_candidate[30][30];
+extern char ed_candidate[60][30];
 extern int ed_candidate_pt;
 extern int ed_operator_color;
 extern int ed_builtin_color;
@@ -639,6 +660,8 @@ static const int BIGNUM_PARMA = BIGSIZE * 9 / 10; //from 90% to 100% of bigcell 
 #define ESCMOVE(x,y)    printf("\33[%d;%df", x,y)
 #define ESCCOLOR(x)     printf("\33[%dm",x)
 #define ESCFBLACK printf("\33[30m")
+// when C stack is almost full, resource error instead of segmentation fault
+#define CHECK_STACK if ((char *) __builtin_frame_address(0) < stack_limit) stack_over();
 #define ESCFRED  printf("\33[31m")
 #define ESCFGREEN printf("\33[32m")
 #define ESCFYELLOW printf("\33[33m")
@@ -748,7 +771,6 @@ int anonymousp(int x);
 int anonymous_conversion(int x);
 int append(int x, int y);
 int append1(int x, int y);
-int argumentsp(int addr);
 int assq(int sym, int lis);
 int assq1(int sym, int lis);
 int atmarkp(int addr);
@@ -759,6 +781,14 @@ int atom_predicate_p(int addr);
 int atom_quote_p(int addr);
 int atom_variable_p(int addr);
 int atom_length(int addr);
+int get_text_char(const char *str, int *pos, char *out);
+int text_length(const char *str);
+int text_to_list(const char *str, int flag);
+void code_to_text(int code, char *out);
+void list_to_text(int ls, char *str, int ind, int th);
+int text_to_number(const char *str);
+int list_to_term(int ls);
+void number_to_text(int x, char *str);
 int atomp(int addr);
 int atomicp(int addr);
 int atsmaller(int x, int y);
@@ -1051,7 +1081,19 @@ int b_n_variable_convert(int arglist, int rest, int th);
 int b_unify_with_occurs_check(int arglist, int rest, int th);
 int b_write(int arglist, int rest, int th);
 int b_writeq(int arglist, int rest, int th);
-int before_cut(int x);
+int before_cut(int x, int th);
+int rename_clause(int clause, int th);
+int prove_goal(int goal, int th);
+int prove_call(int goal, int rest, int th);
+int exec_body(int body, int rest, int th);
+void save_operator(void);
+void reset_operator(void);
+void push_stream(int ind, int th);
+void pop_stream(void);
+void init_stack_limit(int th);
+void stack_over(void);
+int b_cut_to(int arglist, int rest, int th);
+int b_catch_exit(int arglist, int rest, int th);
 int before_cut1(int x, int y);
 int before_c_lang(int x);
 int bignump(int x);
@@ -1118,8 +1160,10 @@ int constantp(int addr);
 int convert_to_variant(int x, int th);
 int convert_to_variable(int x, int th);
 int copy_heap(int x);
-int copy_term(int x);
+int copy_term(int x, int th);
+int compare_term(int x, int y);
 int copy_work(int x, int th);
+int tail_release(int base, int limit, int th);
 int copy_variable(int x);
 int ctrl_to_number(char c);
 int c_lang_p(int x);
@@ -1221,9 +1265,7 @@ int improper_last(int x);
 int improper_butlast(int x);
 int inc_proof(int th);
 int indicatorp(int addr);
-int infixp(int addr);
 int infix_operator_p(int addr);
-int insert(int x, int y);
 int int_gcd(int x, int y);
 int int_lcm(int m, int n);
 int integerp(int addr);
@@ -1235,7 +1277,6 @@ int isnumlis(int arg);
 int isqrt(int x);
 int isqrt1(int s, int s2, int x);
 int keysort(int x);
-int keyinsert(int x, int y);
 int last_predicate(int x);
 int laststr(char buf[]);
 int lcm(int x, int y);
@@ -1275,7 +1316,6 @@ int makeope(char *name);
 int makebinbigx(char *bignum);
 int makecomp(char *name);
 int makecopy(int x);
-int makeexspec(int old_spec, int spec);
 int makeflt(double floatn);
 int makeint(int num);
 int makeind(char *pred, int arity, int th);
@@ -1322,7 +1362,9 @@ int operate(int x, int th);
 int operationp(int addr);
 int operatorp(int addr);
 int pairp(int addr);
-int parser(int operand, int operator, int weight, int spec, int terminal, int parsemode, int th);
+int parse_term(int max, int argmode, int th);
+int prefix_weight(int op);
+int infix_weight(int op);
 int parse(int operand, int operator);
 int parse1(int operand, int operator ,int weight, int spec);
 int plus(int arg1, int arg2, int th);
@@ -1331,10 +1373,8 @@ int pop_ustack(void);
 int position_option_p(int x);
 int positive_zerop(int x);
 int positivep(int x);
-int postfixp(int addr);
 int predicatep(int addr);
 int pred_to_str(int x);
-int prefixp(int addr);
 int prev(int x);
 int propagate_all(int sets);
 int propagate(int sets);
@@ -1353,7 +1393,6 @@ int read_string_term(int flag);
 int receive_from_parent(void);
 int receive_from_child(int n);
 int remove_cut(int x);
-int remove_duplicate(int x);
 int replace(int x, int lis);
 int reposition_option_p(int x);
 int resolve_all(int end, int bindings, int n);
@@ -1372,12 +1411,9 @@ int s_remainder(int x, int y, int th);
 int see_trail(void);
 int singletonp(int x);
 int singleton_list(void);
-int single_operation_p(int x);
 int smallerp(int x1, int x2);
 int socketp(int addr);
 int sort(int x);
-int sortsmaller(int x, int y);
-int sorteqlp(int x, int y);
 int spypointp(int x);
 int structure_to_list(int x);
 int structurep(int addr);
@@ -1490,10 +1526,12 @@ void markcell(int addr);
 void markoblist(void);
 void memoize_arity(int clause, int atom);
 void print(int addr);
+void print_term(int addr, int max);
 void printanswer(int addr);
 void print_bigx(int x);
+int get_pointer(int x);
+int get_length(int x);
 void printbody(int addr);
-void printbody1(int addr);
 void printc(char c);
 void printstr(char* s);
 void printint(int n);
@@ -1506,14 +1544,9 @@ void print_not_quoted(int addr);
 void print_goal(void);
 void print_head(void);
 void print_stack(void);
-void printarguments(int addr);
-void printcurl(int addr);
-void printinfix(int addr);
 void printlist(int addr);
 void printlist_canonical(int addr);
 void printlong(int addr);
-void printpostfix(int addr);
-void printprefix(int addr);
 void printsexp(int addr);
 void printtuple(int addr);
 void push_stack(int x, int th);
@@ -1576,6 +1609,7 @@ int b_n_constraint_var(int arglist, int rest, int th);
 int b_n_constraint_vars(int arglist, int rest, int th);
 int b_n_label(int arglist, int rest, int th);
 int b_all_different(int arglist, int rest, int th);
+void fd_undo(int bindings, int th);
 
 // edit 
 struct position{

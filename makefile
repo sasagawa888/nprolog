@@ -105,6 +105,10 @@ edlog.o: edlog.c edlog.h term.h
 	$(CC) $(CFLAGS) -c $< $(CURSES_CFLAGS)
 
 
+syntax_highlight.o: syntax_highlight.c term.h npl.h
+	$(CC) $(CFLAGS) -c $< $(CURSES_CFLAGS) -o $@
+
+
 %.o: %.c npl.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
